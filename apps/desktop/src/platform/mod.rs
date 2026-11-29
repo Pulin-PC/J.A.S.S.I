@@ -23,6 +23,10 @@ pub use macos_screen::*;
 mod macos_extras;
 #[cfg(target_os = "macos")]
 pub use macos_extras::*;
+#[cfg(target_os = "macos")]
+mod macos_media;
+#[cfg(target_os = "macos")]
+pub use macos_media::*;
 
 #[cfg(windows)]
 mod win;
@@ -36,3 +40,7 @@ pub use win_screen::*;
 mod win_extras;
 #[cfg(windows)]
 pub use win_extras::*;
+#[cfg(windows)]
+mod win_media;
+#[cfg(windows)]
+pub use win_media::*;

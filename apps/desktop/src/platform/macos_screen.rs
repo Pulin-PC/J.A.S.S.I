@@ -529,9 +529,13 @@ pub fn act(front: &Front, action: &Action, cancel: &AtomicBool) -> Res<()> {
                     return Err("secure_field");
                 }
                 if !node.editable {
-                    return Err("not_editable");
-                }
-                if !focus(&el) {
+                    // A search bar that only opens its box when clicked: click it, then type in the box that opens.
+                    if !crate::policy::looks_typeable(&node) {
+                        return Err("not_editable");
+                    }
+                    tap(&el, &node)?;
+                    sleep(Duration::from_millis(400));
+                } else if !focus(&el) {
                     click(center(node.bounds)?)?;
                 }
                 sleep(Duration::from_millis(120));

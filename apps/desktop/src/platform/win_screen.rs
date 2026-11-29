@@ -456,14 +456,18 @@ pub fn act(front: &Front, action: &Action, cancel: &AtomicBool) -> Res<()> {
         }
         Action::Type { n, text } => {
             if let Some(n) = n {
-                let (el, node, _) = target(front, *n)?;
+                let (el, node, can_invoke) = target(front, *n)?;
                 if node.secure {
                     return Err("secure_field");
                 }
                 if !node.editable {
-                    return Err("not_editable");
-                }
-                if unsafe { el.SetFocus() }.is_err() {
+                    // A search bar that only opens its box when clicked: click it, then type in the box that opens.
+                    if !crate::policy::looks_typeable(&node) {
+                        return Err("not_editable");
+                    }
+                    tap(&el, &node, can_invoke)?;
+                    sleep(Duration::from_millis(400));
+                } else if unsafe { el.SetFocus() }.is_err() {
                     click(center(node.bounds)?)?;
                 }
                 sleep(Duration::from_millis(120));

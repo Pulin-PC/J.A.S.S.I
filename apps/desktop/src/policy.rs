@@ -139,6 +139,17 @@ pub struct RawNode {
     pub bounds: [i32; 4],
 }
 
+/// Search bars that only open their typing box when clicked (YouTube, Spotify, Blinkit…). Only these are clicked
+/// before typing, never a button that sends, deletes or pays.
+pub fn looks_typeable(node: &RawNode) -> bool {
+    let words = format!("{} {}", node.text, node.hint).to_lowercase();
+    let searchy = ["search", "find", "look for", "type", "message", "write", "ask", "query", "what do you want", "reply", "comment"]
+        .iter()
+        .any(|w| words.contains(w));
+    let risky = ["send", "pay", "delete", "buy", "order", "post", "submit", "confirm"].iter().any(|w| words.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+    searchy && !risky && !node.secure
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -420,6 +431,20 @@ pub fn app_id_ok(id: &str) -> bool {
         && id.len() <= 300
         && !id.starts_with('-')
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '!' | '{' | '}' | '\\' | ' '))
+}
+
+#[cfg(test)]
+mod typeable_tests {
+    use super::*;
+    fn n(text: &str) -> RawNode { RawNode { role: "button".into(), text: text.into(), hint: String::new(), editable: false, clickable: true, focused: false, secure: false, bounds: [0, 0, 10, 10] } }
+    #[test]
+    fn only_search_bars_are_clicked_before_typing() {
+        assert!(looks_typeable(&n("Search")));
+        assert!(looks_typeable(&n("What do you want to play?")));
+        assert!(!looks_typeable(&n("Send")));
+        assert!(!looks_typeable(&n("Search and pay")));
+        assert!(!looks_typeable(&n("Place order")));
+    }
 }
 
 #[cfg(test)]

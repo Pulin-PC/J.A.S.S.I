@@ -6,6 +6,9 @@
 use crate::policy::{self, Policy};
 use crate::shell::{self, Shell};
 use crate::{banner, config, local, platform};
+
+#[path = "control.rs"]
+mod control;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -65,6 +68,14 @@ pub fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
             crate::update::check(&app, true).await;
         });
         return Ok(json!({ "checking": true, "current": crate::config::VERSION }));
+    }
+    // Open a link in its app, play / pause / skip, volume (control.rs): the user's own commands, no screen reading,
+    // so no Accessibility, no banner, and moving the mouse doesn't stop them. Still only while paired.
+    if control::handles(op) {
+        if !*app.state::<Shell>().paired.lock().unwrap() {
+            return Err("not_paired".into());
+        }
+        return control::run(op, args);
     }
     // Local connectors talk to an app's own door (local.rs): no screen, no banner, no Accessibility needed,
     // and moving the mouse doesn't stop them. Still only while paired, and never for locked apps.
