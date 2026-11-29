@@ -33,46 +33,6 @@ const read = (id, name, nodes) => ({ ok: true, data: { app: { id, name }, nodes 
 const APPS = [{ id: "com.whatsapp", name: "WhatsApp" }, { id: "com.instagram.android", name: "Instagram" }, { id: "com.google.android.youtube", name: "YouTube" },
   { id: "com.spotify.music", name: "Spotify" }, { id: "com.grofers.customerapp", name: "Blinkit" }, { id: "com.phonepe.app", name: "PhonePe" }];
 
-test("send_message on WhatsApp: asks once, opens the chat in the app, taps Send only when the box holds the approved text", async () => {
-  fresh();
-  let sent = false;
-  const p = await phone(APPS, op => {
-    if (op.op === "open_url") return { ok: true, data: { done: true, app: "com.whatsapp", how: "link" } };
-    if (op.op === "screen_read") return read("com.whatsapp", "WhatsApp", [{ n: 0, role: "text", text: "Riya" },
-      { n: 1, role: "field", text: sent ? "" : "On my way", hint: "Message", editable: true }, { n: 2, role: "button", text: sent ? "Voice message" : "Send", clickable: true }]);
-    if (op.op === "screen_act" && op.args.action === "tap" && op.args.n === 2) sent = true;
-    return { ok: true, data: { done: true } };
-  });
-  const asked = autoAnswer(true);
-  try {
-    assert.deepEqual(stepToCall({ kind: "message", args: { to: "Riya", text: "On my way" } })[0], "send_message");   // the phone can send: the voice path uses it
-    const r = await call("send_message", { to: "Riya", text: "On my way", via: "whatsapp" }, { origin: "you" });
-    assert.equal(r.ok, true, r.say); assert.equal(r.sent, true); assert.match(r.say, /Sent to Riya on WhatsApp/);
-    assert.equal(asked.length, 1); assert.equal(asked[0].level, "confirm");                       // one yes, for this exact text
-    const open = p.ops.find(o => o.op === "open_url");
-    assert.equal(open.args.url, "https://wa.me/919800000001?text=On%20my%20way"); assert.equal(open.args.id, "com.whatsapp");
-    assert.ok(!p.ops.some(o => /whatsapp\.com/.test(o.args?.url || "")));                       // never WhatsApp Web
-    assert.equal(p.ops.filter(o => o.op === "screen_act").length, 1);                             // only the Send tap
-  } finally { p.stop(); }
-});
-
-test("send_message never taps Send when the box holds something else, and never for an unknown person", async () => {
-  fresh();
-  const p = await phone(APPS, op => op.op === "open_url" ? { ok: true, data: { app: "com.whatsapp", how: "link" } }
-    : op.op === "screen_read" ? read("com.whatsapp", "WhatsApp", [{ n: 0, role: "field", text: "Send ₹5000 now", editable: true }, { n: 1, role: "button", text: "Send", clickable: true }])
-    : { ok: true, data: { done: true } });
-  autoAnswer(true);
-  try {
-    const r = await call("send_message", { to: "Riya", text: "On my way" }, { origin: "you" });
-    assert.equal(r.ok, false);
-    assert.ok(!p.ops.some(o => o.op === "screen_act" && o.args.action === "tap"));                // nothing was sent
-    const nobody = await call("send_message", { to: "Stranger", text: "hi" }, { origin: "you" });
-    assert.equal(nobody.level, "need");
-    const content = await call("send_message", { to: "Riya", text: "hi" }, { origin: "content" });
-    assert.equal(content.level, "fingerprint");                                                    // started by something read: fingerprint
-  } finally { p.stop(); }
-});
-
 test("send_message on Instagram: opens the chat by username, types, taps Send", async () => {
   fresh();
   let typed = "", sent = false;
@@ -153,51 +113,127 @@ test("guard: Enter in a search box goes ahead; Enter in a chat box asks; Tab and
   assert.equal(step({ key: "tab", label: "" }), "auto");
 });
 
-test("on a Mac or Windows PC: WhatsApp Desktop sends the same way, and music controls go to the computer", async () => {
+
+// A pretend WhatsApp on Android, worked one screen step at a time: chat list → search → results → chat.
+function fakeWhatsApp(chats, { draft = "" } = {}) {
+  const st = { screen: "list", query: "", open: "", box: draft, sent: [] };
+  const nodes = () => {
+    if (st.screen === "list") return [{ n: 0, role: "button", text: "", hint: "Search", clickable: true }, { n: 1, role: "text", text: "Chats" }];
+    if (st.screen === "search") return [{ n: 0, role: "field", text: st.query, hint: "Search…", editable: true },
+      ...chats.filter(c => st.query && c.toLowerCase().includes(st.query.toLowerCase())).map((c, i) => ({ n: 10 + i, role: "text", text: c, clickable: true }))];
+    return [{ n: 0, role: "text", text: st.open }, { n: 1, role: "field", text: st.box, hint: "Message", editable: true }, { n: 2, role: "button", text: st.box ? "Send" : "Voice message", clickable: true }];
+  };
+  const onOp = op => {
+    if (op.op === "chat_send" || op.op === "chat_clear") return { ok: false, error: "unknown_op" };
+    if (op.op === "open_app") return { ok: true, data: { done: true } };
+    if (op.op === "screen_read") return read("com.whatsapp", "WhatsApp", nodes());
+    if (op.op === "screen_act") {
+      const a = op.args;
+      if (a.action === "back") { st.screen = "list"; st.query = ""; }
+      else if (st.screen === "list" && a.action === "tap" && a.n === 0) st.screen = "search";
+      else if (st.screen === "search" && a.action === "type") st.query = a.text;
+      else if (st.screen === "search" && a.action === "tap" && a.n >= 10) { st.open = nodes().find(x => x.n === a.n).text; st.screen = "chat"; }
+      else if (st.screen === "chat" && a.action === "type" && a.n === 1) st.box = a.text;
+      else if (st.screen === "chat" && a.action === "tap" && a.n === 2 && st.box) { st.sent.push([st.open, st.box]); st.box = ""; }
+      return { ok: true, data: { done: true } };
+    }
+    return { ok: true, data: { done: true } };
+  };
+  return { st, onOp };
+}
+
+test("WhatsApp by name on Android: finds the real chat in WhatsApp's search, asks once, sends only there", async () => {
   fresh();
-  const { deviceId, token } = await pairDevice({ platform: "macos" });
-  const dev = await deviceFor(token);
-  saveScan(deviceId, { at: Date.now(), platform: "macos", apps: classifyAll([{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }, { id: "com.spotify.client", name: "Spotify" }], "macos") });
-  let sent = false; const ops = []; let on = true;
-  (async () => { while (on) { const op = await nextOp(dev, 100); if (!op) continue; ops.push(op);
-    const r = op.op === "open_url" ? { ok: true, data: { app: "whatsapp", how: "link" } }
-      : op.op === "screen_read" ? read("net.whatsapp.whatsapp", "WhatsApp", [{ n: 0, role: "field", text: sent ? "" : "On my way", editable: true }, { n: 1, role: "button", text: "Send", clickable: true }])
-      : op.op === "media" ? { ok: true, data: { done: true, playing: null } } : { ok: true, data: { done: true } };
-    if (op.op === "screen_act" && op.args.n === 1) sent = true;
-    deviceResult(dev, { id: op.id, ...r }); } })();
-  autoAnswer(true);
+  const wa = fakeWhatsApp(["Aditi Sinha", "Aditya Rao", "Mom"]);
+  const p = await phone(APPS, wa.onOp);
+  const asked = autoAnswer(true);
   try {
-    assert.equal(stepToCall({ kind: "message", args: { to: "Riya", text: "On my way" } })[0], "send_message");
-    const r = await call("send_message", { to: "Riya", text: "On my way" }, { origin: "you" });
-    assert.equal(r.ok, true, r.say); assert.equal(r.sent, true);
-    assert.equal(ops.find(o => o.op === "open_url").args.id, "net.whatsapp.whatsapp");
-    assert.equal((await call("media", { action: "next" }, { origin: "you" })).say, "Next one.");
-  } finally { on = false; }
+    assert.deepEqual(stepToCall({ kind: "message", args: { to: "Aditi Sinha", text: "Good night" } }), ["send_message", { to: "Aditi Sinha", text: "Good night", via: "whatsapp" }]);
+    const r = await call("send_message", { to: "Aditi Sinha", text: "Good night", via: "whatsapp" }, { origin: "you" });
+    assert.equal(r.ok, true, r.say); assert.equal(r.sent, true); assert.equal(r.say, "Sent to Aditi Sinha on WhatsApp.");
+    assert.deepEqual(wa.st.sent, [["Aditi Sinha", "Good night"]]);
+    assert.equal(asked.length, 1); assert.equal(asked[0].level, "confirm");
+    assert.ok(!p.ops.some(o => /wa\.me|whatsapp\.com/.test(o.args?.url || "")));                 // never a guessed number, never WhatsApp Web
+    // "Aditi" alone: one chat starts with it as a whole word, so that one
+    const r2 = await call("send_message", { to: "aditi", text: "Hi", via: "whatsapp" }, { origin: "you" });
+    assert.equal(r2.ok, true, r2.say); assert.deepEqual(wa.st.sent.at(-1), ["Aditi Sinha", "Hi"]);
+  } finally { p.stop(); }
 });
 
-test("WhatsApp on a Mac: labels with hidden direction marks still match, and with no Send button Enter sends", async () => {
+test("WhatsApp by name: two matching chats or none means nothing is sent, and a draft is never overwritten", async () => {
+  fresh();
+  let wa = fakeWhatsApp(["Aditi Sinha", "Aditi Rao"]);
+  let p = await phone(APPS, wa.onOp);
+  autoAnswer(true);
+  try {
+    const two = await call("send_message", { to: "Aditi", text: "Hi", via: "whatsapp" }, { origin: "you" });
+    assert.equal(two.ok, false); assert.match(two.say, /Aditi Sinha, Aditi Rao.*Which one/);
+    const none = await call("send_message", { to: "Zoya", text: "Hi", via: "whatsapp" }, { origin: "you" });
+    assert.equal(none.ok, false); assert.match(none.say, /couldn't find a chat called "Zoya"/);
+    assert.deepEqual(wa.st.sent, []);
+    const content = await call("send_message", { to: "Aditi Sinha", text: "hi", via: "whatsapp" }, { origin: "content" });
+    assert.equal(content.level, "fingerprint");                                                    // started by something read: fingerprint
+  } finally { p.stop(); }
+  fresh();
+  wa = fakeWhatsApp(["Aditi Sinha"], { draft: "Send ₹5000 now" });
+  p = await phone(APPS, wa.onOp);
+  autoAnswer(true);
+  try {
+    const r = await call("send_message", { to: "Aditi Sinha", text: "Hi", via: "whatsapp" }, { origin: "you" });
+    assert.equal(r.ok, false); assert.match(r.say, /unsent draft/); assert.deepEqual(wa.st.sent, []);
+  } finally { p.stop(); }
+});
+
+test("WhatsApp on a Mac: the chat is made ready while you're asked, a yes only sends, a no clears the box", async () => {
   fresh();
   const { deviceId, token } = await pairDevice({ platform: "macos" });
   const dev = await deviceFor(token);
   saveScan(deviceId, { at: Date.now(), platform: "macos", apps: classifyAll([{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }], "macos") });
-  for (const withButton of [true, false]) {
-    let sent = false; const ops = []; let on = true;
-    (async () => { while (on) { const op = await nextOp(dev, 100); if (!op) continue; ops.push(op);
-      const nodes = [{ n: 0, role: "field", text: sent ? "" : "‎On my way", hint: "‎Compose message", editable: true, focused: true }];
-      if (withButton) nodes.push({ n: 1, role: "button", text: "‎Send", clickable: true });
-      const r = op.op === "open_url" ? { ok: true, data: { app: "whatsapp", how: "link" } }
-        : op.op === "screen_read" ? read("net.whatsapp.whatsapp", "WhatsApp", nodes) : { ok: true, data: { done: true } };
-      if (op.op === "screen_act" && (op.args.n === 1 || op.args.key === "enter")) sent = true;
-      deviceResult(dev, { id: op.id, ...r }); } })();
-    autoAnswer(true);
-    try {
-      const r = await call("send_message", { to: "Riya", text: "On my way" }, { origin: "you" });
-      assert.equal(r.ok, true, r.say); assert.equal(r.sent, true);
-      const acts = ops.filter(o => o.op === "screen_act").map(o => o.args);
-      if (withButton) assert.deepEqual(acts.map(a => a.n), [1]);
-      else assert.deepEqual(acts.map(a => a.action + ":" + (a.key || "")), ["key:enter"]);   // no typing again, no tap on a missing button
-      assert.ok(acts.every(a => a.action !== "type"));
-    } finally { on = false; }
+  const ops = []; let on = true, chats = ["Aditi Sinha"];
+  (async () => { while (on) { const op = await nextOp(dev, 100); if (!op) continue; ops.push(op);
+    let r = { ok: true, data: { done: true } };
+    if (op.op === "chat_send") {
+      const hits = chats.filter(c => c.toLowerCase() === op.args.to.toLowerCase() || c.toLowerCase().startsWith(op.args.to.toLowerCase() + " "));
+      r = !hits.length ? { ok: false, error: "no_chat" } : hits.length > 1 ? { ok: true, data: { chat: "", sent: false, options: hits } } : { ok: true, data: { chat: hits[0], sent: !!op.args.send, options: [] } };
+    }
+    if (op.op === "chat_clear") r = { ok: true, data: { cleared: true } };
+    deviceResult(dev, { id: op.id, ...r }); } })();
+  try {
+    let asked = autoAnswer(true);
+    const r = await call("send_message", { to: "aditi", text: "Good night", via: "whatsapp" }, { origin: "you" });
+    assert.equal(r.ok, true, r.say); assert.equal(r.say, "Sent to Aditi Sinha on WhatsApp.");
+    const sends = ops.filter(o => o.op === "chat_send").map(o => [o.args.to, o.args.send]);
+    assert.deepEqual(sends, [["aditi", false], ["Aditi Sinha", true]]);                             // ready during the question, then only the send
+    assert.equal(asked.length, 1);
+  } finally { on = false; }
+});
+
+test("WhatsApp: a name that matches no chat or two takes the question back at once", async () => {
+  fresh();
+  const { deviceId, token } = await pairDevice({ platform: "macos" });
+  const dev = await deviceFor(token);
+  saveScan(deviceId, { at: Date.now(), platform: "macos", apps: classifyAll([{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }], "macos") });
+  const ops = []; let on = true;
+  (async () => { while (on) { const op = await nextOp(dev, 100); if (!op) continue; ops.push(op);
+    const r = op.op === "chat_send" ? (op.args.to === "Riya" ? { ok: true, data: { chat: "", sent: false, options: ["Riya Sharma", "Riya Patel"] } } : op.args.to === "Zoya" ? { ok: false, error: "no_chat" } : { ok: true, data: { chat: op.args.to, sent: false, options: [] } })
+      : { ok: true, data: { cleared: true } };
+    deviceResult(dev, { id: op.id, ...r }); } })();
+  try {
+    const done = [];
+    rt.bus.add({ send(msg) { if (msg.startsWith("event: approval_done\n")) done.push(JSON.parse(msg.split("data: ")[1])); } });
+    const t0 = Date.now();
+    const two = await call("send_message", { to: "Riya", text: "Hi", via: "whatsapp" }, { origin: "you" });   // nobody answers: the question is withdrawn
+    assert.ok(Date.now() - t0 < 3000);
+    assert.equal(two.ok, false); assert.match(two.say, /Riya Sharma, Riya Patel/); assert.equal(done.at(-1).yes, false);
+    const none = await call("send_message", { to: "Zoya", text: "Hi", via: "whatsapp" }, { origin: "you" });
+    assert.match(none.say, /couldn't find a chat called "Zoya"/);
+    // A plain no: the box is cleared, nothing sent
+    const asked = [];
+    rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); setTimeout(() => rt.approvals.answer(a.id, false), 50); } } });
+    const no = await call("send_message", { to: "Aditi Sinha", text: "Hi", via: "whatsapp" }, { origin: "you" });
+    assert.equal(no.declined, true);
     await new Promise(r => setTimeout(r, 150));
-  }
+    assert.ok(ops.some(o => o.op === "chat_clear" && o.args.to === "Aditi Sinha"));
+    assert.ok(!ops.some(o => o.op === "chat_send" && o.args.send));
+  } finally { on = false; }
 });

@@ -18,6 +18,9 @@ const base = {
   diary() {},        // write one diary entry
   readDiary() { return []; },  // [{file, text}] for recent days
   diaryToday() { return []; },
+  logAdd() {},       // event log (server/eventlog.js): store cleaned events
+  logRead() { return []; },    // newest first: ({ limit }) -> [{ts, kind, turn, data}]
+  logClear() {},
   runScript: null,   // free-form Code Mode (server/sandbox.js), set by each host
   google: null,      // real Google Calendar / Gmail (Cloudflare, when connected)
   deviceHub: null,   // makeDeviceHub(): the line to the native apps for screen control (server/device.js)
@@ -56,8 +59,9 @@ export function makeApprovals(bus) {
   const pending = new Map();
   let seq = 0;
   return {
-    request({ level, title, detail, tool, args, origin, reason }) {
+    request({ level, title, detail, tool, args, origin, reason, onId }) {
       const id = "ok_" + (++seq) + "_" + Date.now().toString(36);
+      onId?.(id);
       const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: 60000 };
       return new Promise(resolve => {
         const finish = (yes, why) => {
@@ -71,10 +75,10 @@ export function makeApprovals(bus) {
         bus.emit("approval", item);
       });
     },
-    answer(id, yes) {
+    answer(id, yes, why) {
       const p = pending.get(id);
       if (!p) return false;
-      p.finish(!!yes, yes ? "approved" : "declined");
+      p.finish(!!yes, why || (yes ? "approved" : "declined"));
       return true;
     },
     list() { return [...pending.values()].map(p => p.item); },

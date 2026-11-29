@@ -141,9 +141,11 @@ const sameText = (shown, text) => { const a = norm(shown), b = norm(text).slice(
 // ---------------------------------------------------------------- send a message (and check it went)
 // The user already said yes to this exact text going to this exact person (kind "send"). The flow only taps Send
 // when the chat box holds that text, in that app.
-export async function sendMessage({ via, to, text, phoneNo, handle, app: opened }) {
+export async function sendMessage({ via, to, text, phoneNo, handle, app: opened, ready }) {
   const app = opened || phoneApp(via);
   need(app, `${NAME[via] || via} isn't on your phone, or the J.A.S.S.I app there is closed.`);
+  // WhatsApp: the chat is found by its name in WhatsApp itself, never by a number J.A.S.S.I guessed.
+  if (via === "whatsapp" && !opened) return sendToChat({ app, to, text, ready });
   if (opened) {
     // Already open with the text typed in (a text message): just check and send.
   } else if (via === "whatsapp") {
@@ -174,6 +176,110 @@ export async function sendMessage({ via, to, text, phoneNo, handle, app: opened 
   const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure); return b && !sameText(b.text, text) ? b : null; }, 4);
   if (!after) return { say: `I tapped Send to ${to} in ${app.name}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };
   return { say: `Sent to ${to} on ${app.name}.`, to, text, sent: true, app: { id: app.id, name: app.name }, box: box.n };
+}
+
+// ---------------------------------------------------------------- WhatsApp: the chat with this name
+// The device does it in one step when it can (chat_send: the Mac app today): search the name in WhatsApp, open the
+// chat only when exactly one has that name (or exactly one starts with it), check the chat's own header, put the
+// approved words in the box, Return, check the box emptied. Otherwise the server does the same with screen steps.
+const CHAT_ERR = {
+  no_chat: to => `I couldn't find a chat called "${to}" in WhatsApp, so I didn't send anything.`,
+  draft: to => `Your chat with ${to} has an unsent draft in it. I left it alone and didn't send anything.`,
+};
+const many = (to, options) => `More than one chat matches "${to}": ${options.slice(0, 4).join(", ")}. Which one? I didn't send anything.`;
+
+// While the user is asked: open the chat and put the words in the box, so a yes only has to press Return.
+// Nothing is sent here. { chat } when ready, { stop: "what to say" } when the name is wrong or ambiguous, null otherwise.
+export async function readyChat({ to, text }) {
+  const app = phoneApp("whatsapp");
+  if (!app) return null;
+  const r = await deviceOp("chat_send", { app: "whatsapp", to, text, send: false }, 8000, app.target);
+  if (r.ok && r.data?.options?.length) return { stop: many(to, r.data.options) };
+  if (r.ok && r.data?.chat) return { chat: String(r.data.chat).slice(0, 80) };
+  if (!r.ok && CHAT_ERR[r.error]) return { stop: CHAT_ERR[r.error](to) };
+  return null;   // this device can't do it in one step (or it failed): the send works it out after the yes
+}
+// "No": take the words back out of the box (only if it still holds exactly them).
+export function unreadyChat({ to, text }) {
+  const app = phoneApp("whatsapp");
+  if (app) deviceOp("chat_clear", { app: "whatsapp", to, text }, 5000, app.target).catch(() => {});
+}
+
+async function sendToChat({ app, to, text, ready }) {
+  const name = ready?.chat || to;
+  const r = await deviceOp("chat_send", { app: "whatsapp", to: name, text, send: true }, 15000, app.target);
+  if (r.ok) {
+    const d = r.data || {};
+    need(!d.options?.length, many(to, d.options || []));
+    const chat = cut(d.chat, 80) || name;
+    if (!d.sent) return { say: `I pressed Send to ${chat} in WhatsApp, but couldn't confirm it went. Please check.`, to: chat, text, sent: "unconfirmed", app: { id: app.id, name: app.name } };
+    return { say: `Sent to ${chat} on WhatsApp.`, to: chat, text, sent: true, app: { id: app.id, name: app.name } };
+  }
+  if (CHAT_ERR[r.error]) throw friendly(CHAT_ERR[r.error](to));
+  if (r.error !== "unknown_op" && r.error !== "unsupported") throw friendly(deviceSay(r.error));
+  return searchAndSend(app, to, text);
+}
+
+// The same, one screen step at a time (Android and Windows until their apps do chat_send themselves).
+const SEARCH_WORD = /^search\b|search (or start|chats|input)|^ask meta ai or search/i;
+const COMPOSER = /^(type a message|message|type a message…|write a message)\b/i;
+async function searchAndSend(app, to, text) {
+  const want = norm(to);
+  await phone("open_app", { id: app.id }, 15000, app.target);
+  rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
+  // The search box, or the search button that opens it.
+  const findSearch = nodes => nodes.find(x => x.editable && !x.secure && SEARCH_WORD.test(x.hint || x.text)) || nodes.find(x => !x.editable && SEARCH_WORD.test(label(x).trim()));
+  let s = await lookFor(app, findSearch, 6);
+  // Inside a chat (the phone shows one screen at a time): back to the chat list, where the search is.
+  for (let i = 0; !s && i < 2; i++) {
+    await step(app, { action: "back" });
+    s = await lookFor(app, findSearch, 4);
+  }
+  need(s, `I couldn't find WhatsApp's search. Nothing was sent.`);
+  if (!s.hit.editable) {
+    await step(app, { action: "tap", n: s.hit.n }, label(s.hit));
+    s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && !COMPOSER.test(x.hint || "")), 5);
+    need(s, `I couldn't open WhatsApp's search. Nothing was sent.`);
+  }
+  const searchBox = s.hit.n;
+  await step(app, { action: "type", n: searchBox, text: to });
+  // The chats with that name: read until two looks agree.
+  const matches = nodes => {
+    const names = nodes.filter(x => !x.editable && x.n !== searchBox && label(x).trim());
+    const exact = names.filter(x => norm(label(x)) === want);
+    return exact.length ? exact : names.filter(x => norm(label(x)).startsWith(want + " "));
+  };
+  let prev = null, found = [];
+  for (let i = 0; i < 10; i++) {
+    await sleep(i ? 250 : 150);
+    const r = await readScreen(app.target);
+    if (r.app.id !== app.id) continue;
+    found = matches(r.nodes);
+    const key = found.map(x => norm(label(x))).join("|");
+    if (prev !== null && key === prev && (found.length || i >= 6)) break;
+    prev = key;
+  }
+  const uniq = [...new Set(found.map(x => cut(label(x), 80)))];
+  need(uniq.length, CHAT_ERR.no_chat(to));
+  need(uniq.length === 1, many(to, uniq));
+  const pick = found[0], chat = uniq[0];
+  await step(app, { action: "tap", n: pick.n }, label(pick));
+  // The chat is open: its message box is there and its name shows (the header).
+  s = await lookFor(app, nodes => nodes.some(x => !x.editable && norm(label(x)) === norm(chat)) && nodes.find(x => x.editable && !x.secure && COMPOSER.test(x.hint || "")), 8);
+  need(s, `WhatsApp didn't open the chat with ${chat}. Nothing was sent.`);
+  need(!s.hit.text.trim() || COMPOSER.test(s.hit.text), CHAT_ERR.draft(chat));
+  await step(app, { action: "type", n: s.hit.n, text });
+  s = await lookFor(app, nodes => nodes.find(x => x.editable && sameText(x.text, text)), 4);
+  need(s, `I couldn't type the message in WhatsApp. Nothing was sent.`);
+  const send = s.nodes.find(isSend);
+  if (send) await step(app, { action: "tap", n: send.n }, label(send));
+  else {
+    need(app.desktop, `I typed the message to ${chat} in WhatsApp, but I can't find the Send button. Please tap Send.`);
+    await step(app, { action: "key", key: "enter" }, "send");
+  }
+  const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure && COMPOSER.test(x.hint || "")); return b && !sameText(b.text, text) ? b : null; }, 4);
+  if (!after) return { say: `I tapped Send to ${chat} in WhatsApp, but I couldn't confirm it went. Please check.`, to: chat, text, sent: "unconfirmed", app: { id: app.id, name: app.name } };
+  return { say: `Sent to ${chat} on WhatsApp.`, to: chat, text, sent: true, app: { id: app.id, name: app.name } };
 }
 
 // Some messages apps (Google Messages) don't show the typed words to screen readers. The text was put there by us,

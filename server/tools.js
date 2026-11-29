@@ -6,7 +6,7 @@ import { rt, hhmm } from "./runtime.js";
 import { businessMetrics } from "./metrics.js";
 import { SITES, APP_ALIAS } from "../public/reflex.js";
 import { deviceOp, deviceSay, SESSION_MS, allScanned, findScanned, targetFor } from "./device.js";
-import { phoneApp, readScreen, sendMessage, play as playOnPhone, addToCart, openIn, openLinkOnPhone, media, volume, SHOPS } from "./phone.js";
+import { phoneApp, readScreen, sendMessage, readyChat, unreadyChat, play as playOnPhone, addToCart, openIn, openLinkOnPhone, media, volume, SHOPS } from "./phone.js";
 import { lockedReason } from "./catalog.js";
 import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
@@ -25,6 +25,12 @@ function findContact(name) {
   const n = String(name || "").toLowerCase().trim();
   return rt.demo.contacts.find(c => c.name.toLowerCase() === n || (c.aliases || []).some(a => a === n))
     || rt.demo.contacts.find(c => c.name.toLowerCase().startsWith(n) && n.length >= 3);
+}
+// The chat's name as WhatsApp shows it: what the user said ("Aditi Sinha"), or the saved contact it stands for ("maa" → Mom).
+function chatName(to) {
+  const said = String(to || "").replace(/^\s*(?:to\s+)?/i, "").replace(/[\s.,!?:;]+$/, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const c = findContact(said);
+  return c && c.name.toLowerCase() !== said.toLowerCase() && (c.aliases || []).includes(said.toLowerCase()) ? c.name : said;
 }
 // Someone's Instagram username: "@handle" said out loud, or the one saved on the contact. Never a guess.
 function instaHandle(who) {
@@ -405,8 +411,8 @@ export const TOOLS = [
   },
   {
     name: "send_message", kind: "send", app: "phone",
-    description: "Send a WhatsApp or Instagram message for the user from their Android phone: it opens the chat in the real app, types the message, taps Send and checks it went. The user is asked first. Instagram needs the person's username (@handle) unless the contact has one. Without the phone app online, WhatsApp opens with the message typed in and the user taps Send.",
-    inputSchema: S({ to: str("contact name, or @username on Instagram"), text: str("the message"), via: str("whatsapp | instagram") }, ["to", "text"]),
+    description: "Send a WhatsApp or Instagram message for the user, in the real app on their phone or computer. WhatsApp: pass the person's or group's name as the user said it (\"Aditi Sinha\", \"Mom\", \"J.A.S.S.I whackiest\"); the chat is found by that name in WhatsApp itself, so never ask for a phone number. If two chats match, the result lists them: ask the user which one. The user is asked before anything is sent. Instagram needs the person's username (@handle) unless the contact has one.",
+    inputSchema: S({ to: str("WhatsApp: the chat's name as the user said it. Instagram: @username"), text: str("the message"), via: str("whatsapp | instagram") }, ["to", "text"]),
     title: a => `Send ${a.via === "instagram" ? "an Instagram" : "a WhatsApp"} message to ${a.to}`,
     prep(a) {
       a.via = /insta|\big\b/i.test(a.via || "") ? "instagram" : "whatsapp";
@@ -414,17 +420,22 @@ export const TOOLS = [
     },
     check(a) {
       need(typeof a.text === "string" && a.text.trim() && a.text.length <= 2000, "What should I say?");
-      if (a.via === "whatsapp") need(findContact(a.to)?.phone, `"${a.to}" isn't in your contacts, so I didn't send anything.`);
+      // WhatsApp: any name, exactly as it's saved in WhatsApp. The chat is found there, never by a guessed number.
+      if (a.via === "whatsapp") need(String(a.to || "").trim() && String(a.to).length <= 80, "Who should I send it to?");
       else need(instaHandle(a.to), `I need ${a.to}'s Instagram username. Say it like "@riya.sharma".`);
     },
-    async run(a) {
-      const c = findContact(a.to), handle = a.via === "instagram" ? instaHandle(a.to) : "";
-      const who = c?.name || "@" + handle;
+    // While the user is asked: the chat opened and the words in its box (not sent), on a device that can.
+    ready: a => a.via === "whatsapp" && phoneApp("whatsapp") ? readyChat({ to: chatName(a.to), text: a.text }) : Promise.resolve(null),
+    unready: a => { if (a.via === "whatsapp") unreadyChat({ to: chatName(a.to), text: a.text }); },
+    async run(a, { ready } = {}) {
+      const handle = a.via === "instagram" ? instaHandle(a.to) : "";
+      const who = a.via === "whatsapp" ? chatName(a.to) : findContact(a.to)?.name || "@" + handle;
       if (!phoneApp(a.via)) {
-        if (a.via === "whatsapp") return { say: `Message to ${who} is ready. Tap Send in WhatsApp.`, to: who, text: a.text, sent: false, open: `https://wa.me/${c.phone}?text=${encodeURIComponent(a.text)}` };
+        // No device with WhatsApp is on: WhatsApp opens with the words written and the user picks the chat.
+        if (a.via === "whatsapp") return { say: `Your message is ready. Pick ${who} in WhatsApp and tap Send.`, to: who, text: a.text, sent: false, open: `https://wa.me/?text=${encodeURIComponent(a.text)}` };
         return { say: `I opened your Instagram chat with ${who}. Type the message and tap Send: I can only send it myself from the J.A.S.S.I Android app.`, to: who, text: a.text, sent: false, open: `https://ig.me/m/${encodeURIComponent(handle)}` };
       }
-      return sendMessage({ via: a.via, to: who, text: a.text, phoneNo: c?.phone, handle });
+      return sendMessage({ via: a.via, to: who, text: a.text, handle, ready });
     },
   },
   {
@@ -586,17 +597,26 @@ export async function call(name, args = {}, { origin = "you", early = false, via
     rt.bus.emit("action", { phase: "end", ...r });
     return r;
   }
+  let ready = null;
   if (d.level === "confirm" || d.level === "fingerprint") {
-    const yes = await rt.approvals.request({ level: d.level, title, detail: tool.detail ? tool.detail(a) : describe(name, a, amount), tool: name, args: a, origin, reason: d.reason });
+    // While the user is asked, the tool may get everything ready that doesn't act yet (a message: the chat opened
+    // and the words in its box, never sent), so a yes only has to finish it. If getting ready shows it can't be
+    // done (no chat by that name, two of them), the question is taken back at once and the user hears why.
+    let okId = null, stopSay = "";
+    const prep = d.level === "confirm" && tool.ready ? tool.ready(a).catch(() => null) : null;
+    prep?.then(r => { if (r?.stop && okId) { stopSay = r.stop; rt.approvals.answer(okId, false, "can't be done"); } });
+    const yes = await rt.approvals.request({ level: d.level, title, detail: tool.detail ? tool.detail(a) : describe(name, a, amount), tool: name, args: a, origin, reason: d.reason, onId: id => { okId = id; } });
+    if (yes && prep) ready = await prep;
     if (!yes) {
-      rt.diary({ title: `Not done: ${title}`, tool: name, origin, decision: "declined", reason: d.reason });
-      const r = { ok: false, level: d.level, declined: true, say: "Okay, I didn't do it.", title, ...base, ms: Date.now() - t0 };
+      if (!stopSay) tool.unready?.(a);
+      rt.diary({ title: `Not done: ${title}`, tool: name, origin, decision: stopSay ? "not possible" : "declined", reason: stopSay || d.reason });
+      const r = { ok: false, level: stopSay ? "need" : d.level, declined: !stopSay, say: stopSay || "Okay, I didn't do it.", title, ...base, ms: Date.now() - t0 };
       rt.bus.emit("action", { phase: "end", ...r });
       return r;
     }
   }
   try {
-    const out = await tool.run(a);
+    const out = await tool.run(a, { ready });
     const r = { ok: true, level: d.level, reason: d.reason, ...out, ...base, title, ms: Date.now() - t0, untrusted: !!tool.untrusted };
     rt.diary({ title, tool: name, origin, decision: d.level === "auto" ? "auto" : d.level === "fingerprint" ? "approved with fingerprint" : "approved", reason: d.reason, result: out.say });
     rt.bus.emit("action", { phase: "end", ...r });
@@ -615,7 +635,7 @@ function describe(name, a, amount) {
   if (name === "send_email" || name === "draft_email") return `To ${mailTo(a.to)?.to || a.to}${a.subject ? ` · ${a.subject}` : ""}\n"${a.text}"`;
   if (name === "chase_unpaid") return rt.demo.business.overdue.map(o => `${o.customer} · ${inr(o.amount)} · ${o.days} days late`).join("\n");
   if (name === "draft_message") return `To ${a.to}: "${a.text}"`;
-  if (name === "send_message") return `To ${a.via === "instagram" ? (findContact(a.to)?.name || a.to) + " on Instagram" : (findContact(a.to)?.name || a.to) + " on WhatsApp"}: "${cut(a.text, 300)}"\nI'll open the chat, type it and tap Send.`;
+  if (name === "send_message") return `To ${a.via === "instagram" ? (findContact(a.to)?.name || a.to) + " on Instagram" : chatName(a.to) + " on WhatsApp"}: "${cut(a.text, 300)}"\nI'll open that chat in WhatsApp and send it the moment you say yes.`;
   if (name === "screen_open") return "I'll bring this app to the front and work in it for you. A banner shows while I work, and you can stop me any time.";
   if (name === "screen_act") return a.action === "type" ? `I'll type: "${cut(a.text, 300)}"` : "One step on your screen. You can stop me any time from the banner.";
   if (name.includes("/")) return Object.entries(a).map(([k, v]) => `${k}: ${cut(typeof v === "string" ? v : JSON.stringify(v), 160)}`).join("\n").slice(0, 600) || "No details.";
@@ -628,7 +648,7 @@ export function stepToCall(step) {
   switch (step.kind) {
     case "order": return ["order_food", { item: a.item, from: a.from }];
     case "pay": return ["pay", { to: a.to, amount: a.amount, note: a.note }];
-    case "message": return phoneApp("whatsapp") ? ["send_message", { to: a.to, text: a.text, via: "whatsapp" }] : ["draft_message", { to: a.to, text: a.text }];
+    case "message": return ["send_message", { to: a.to, text: a.text, via: "whatsapp" }];
     case "media": return ["media", { action: a.action }];
     case "volume": return ["volume", { dir: a.dir, level: a.level }];
     case "add_to_cart": return ["add_to_cart", { item: a.item, from: a.from }];

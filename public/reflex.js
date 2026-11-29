@@ -55,6 +55,9 @@ const OTHER_CHAT = /\b(?:on|via|in|through|over|using)\s+(?:instagram|insta|ig|t
 // One-word messages that are really messages, not surnames.
 const ONE_WORD_MSG = new Set("hi hii hello hey ok okay k yes yeah yep no nope thanks thx ty bye sorry congrats congratulations done coming wait omw lol haha call home late soon".split(" "));
 
+// Words that never appear in a chat's name said out loud.
+const NOT_A_NAME_MSG = /\b(?:saying|that|tell|send|message|whatsapp|please|now|tonight|tomorrow|today)\b/i;
+
 // Words that mean "something inside an app", not an app's name.
 const NOT_A_NAME = /['’]s\b|\b(?:chat|chats|dm|dms|inbox|profile|page|account|story|stories|feed|post|posts|reel|reels|message|messages|conversation|group|channel|video|videos|song|playlist|setting|settings|tab|folder|file|document|photo|photos|of|with|for|from|on|in|at|to|and|her|his|their|our|last|latest|new)\b/i;
 
@@ -295,6 +298,8 @@ export class Parser {
   }
 
   _message(rest, c) {
+    // A person's or group's name: 1-4 words, not the start of a sentence ("the report", "him that").
+    const looksLikeName = n => { const w = String(n || "").trim().split(/\s+/); return w.length >= 1 && w.length <= 4 && !/^(?:the|a|an|my|our|your|his|her|their|it|this|that|him|them|me|us|everyone|all)$/i.test(w[0]) && !NOT_A_NAME_MSG.test(n); };
     // "<name> [on whatsapp] [saying|that|:] <text>"  or  "<name> <text>"
     // The message tool is WhatsApp only. Any other app named ("on Instagram", "via Telegram") goes to the brain,
     // which opens that app and works it on screen; it must never quietly become a WhatsApp message.
@@ -302,21 +307,40 @@ export class Parser {
     let r = rest.replace(/^(?:it|this|that)\s+to\s+/i, "").replace(/^to\s+/i, "");
     const lr = r.toLowerCase();
     let name = null, text = "", known = false;
-    for (const [n, canon] of this.contacts) {
-      if (lr === n || lr.startsWith(n + " ") || lr.startsWith(n + ",") || lr.startsWith(n + ":")) { name = canon; known = true; text = r.slice(n.length); break; }
+    // "<name> saying|that|: <text>": the words before the separator are the whole name ("Aditi Sinha", not "Aditi").
+    const sep = r.match(/^(.+?)(?:\s+on\s+whatsapp)?(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say|and say)\s+)(.+)$/i);
+    if (sep && looksLikeName(sep[1]) && !/^(?:an?\s+)?(?:whatsapp\s+)?(?:message|text|msg)\b/i.test(sep[1])) {
+      const said = stripText(sep[1]).replace(/\s+(?:an?\s+)?(?:quick\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp)$/i, "");
+      const hit = this.contacts.find(([n]) => n === said.toLowerCase());
+      name = hit ? hit[1] : said; known = !!hit; text = " saying " + sep[2];
+    }
+    if (!name) for (const [n, canon] of this.contacts) {
+      if (lr === n || lr.startsWith(n + " ") || lr.startsWith(n + ",") || lr.startsWith(n + ":")) {
+        // "Message Aditi Sinha good night": a capitalised word right after the name is likely its surname, so
+        // where the name ends isn't clear. The brain works it out instead of sending "Sinha good night" to "Aditi".
+        if (/^\s+[A-Z][a-z]+\b/.test(r.slice(n.length)) && !/^\s+(?:I|I'm|Im|I'll|Hi|Hey|Hello|Ok|Okay|Good|Happy|Thanks|Thank|Sorry|Please|Can|Will|Are|Where|When|What|How|Did|Do|Call|Coming|On|See|Reached|Running|Wait|Yes|No)\b/.test(r.slice(n.length)))
+          return [new Step("unknown", { text: c }, { clause: c, free: true })];
+        name = canon; known = true; text = r.slice(n.length); break;
+      }
     }
     // "<text> to <contact>": send "hi" to mom, send a message saying hi to Riya on WhatsApp
     if (!name) for (const [n, canon] of this.contacts) {
       const m = r.match(new RegExp(`^(.+?)\\s+to\\s+${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+on\\s+whatsapp)?[.!]?$`, "i"));
       if (m) { name = canon; known = true; text = m[1].replace(/^(?:an?\s+)?(?:whatsapp\s+)?(?:message|text|msg)\b\s*/i, ""); break; }
     }
+    // Anyone in WhatsApp, said clearly: "good night to Aditi Sinha on WhatsApp", "Aditi Sinha saying good night".
+    let clear = !!name;
+    if (!name) {
+      const m = /\bon\s+whatsapp\b/i.test(c) && r.match(/^(.+?)\s+to\s+(.+?)\s+on\s+whatsapp[.!]?$/i);
+      if (m && looksLikeName(m[2])) { name = stripText(m[2]); text = m[1].replace(/^(?:an?\s+)?(?:whatsapp\s+)?(?:message|text|msg)\s+(?:saying\s+)?/i, ""); clear = true; }
+    }
     if (!name) {
       const m = r.match(/^(.+?)(?:\s+on\s+whatsapp)?(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say|and say)\s+)(.+)$/i);
-      if (m) { name = stripText(m[1]); text = m[2]; } else { name = r.split(/\s+/)[0]; text = r.slice(name.length); }
+      if (m) { name = stripText(m[1]); text = m[2]; clear = looksLikeName(name); } else { name = r.split(/\s+/)[0]; text = r.slice(name.length); }
     }
-    // Not someone in your contacts: the brain says so (or finds who you mean). Never a message to a made-up name.
+    // Not someone J.A.S.S.I knows and not said clearly: the brain works out who you mean. Never a guessed split.
     const ln = name.toLowerCase();
-    if (!known && this.contacts.length && !this.contacts.some(([n]) => n === ln || (ln.length >= 3 && n.startsWith(ln))))
+    if (!known && !clear && this.contacts.length && !this.contacts.some(([n]) => n === ln || (ln.length >= 3 && n.startsWith(ln))))
       return [new Step("unknown", { text: c }, { clause: c, free: true })];
     // "msg aditi sinha": one leftover word with no "saying" is most likely a surname, not a message. A contact saved
     // as just "Aditi" may not be that person, so the brain checks instead of guessing.
