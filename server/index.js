@@ -16,6 +16,7 @@ try { // tiny .env loader
 
 const { rt, makeBus } = await import("./runtime.js");
 await import("./store.js");
+rt.checkReleases = true;   // tell paired apps about new J.A.S.S.I versions (server/release.js)
 rt.runScript = (await import("./sandbox.js")).runScript;   // Code Mode (server/isolate.js)
 const { api } = await import("./api.js");
 const { tokenOk, bearer } = await import("./brain.js");

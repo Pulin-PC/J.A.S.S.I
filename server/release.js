@@ -37,6 +37,7 @@ const forPlatform = (c, p) => (p === "macos" || p === "windows" ? c.desktop : p 
 
 // Called when a device asks for work. Tells it once per version; never waits for the answer.
 export async function tellAboutRelease(dev) {
+  if (!rt.checkReleases) return;   // set by the real hosts (server/index.js, worker/index.js), never in tests
   if (!dev || !["macos", "windows", "android"].includes(dev.platform)) return;   // iPhones update through the App Store
   const v = forPlatform(await latest(), dev.platform);
   const d = rt.state.devices?.[dev.id];

@@ -76,6 +76,7 @@ export class JassiHub extends DurableObject {
       brainToken: env.BRAIN_TOKEN || "",
       brainOnline: async () => (await (await dir().fetch("https://dir/brain/status")).json()).on,
       brainAsk: async q => (await dir().fetch("https://dir/brain/ask", { method: "POST", body: JSON.stringify({ ...q, uid: this.me?.sub, role: this.me?.role, name: (this.me?.name || "").split(" ")[0] }) })).json(),
+      checkReleases: true,  // tell paired apps about new J.A.S.S.I versions (server/release.js)
       runScript,            // Code Mode: AI scripts run in J.A.S.S.I's own isolate (server/isolate.js)
       google: env.GOOGLE_CLIENT_ID ? this.googleApi() : null,
       me: { name: "You", role: "member" },
