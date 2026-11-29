@@ -6,7 +6,7 @@
 // checks the screen itself before each tap: the right app is in front, the box holds exactly the approved text,
 // the button says exactly what the flow expects, and nothing it taps can spend money. Locked apps never take part.
 import { rt } from "./runtime.js";
-import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, scans } from "./device.js";
+import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, routeScans } from "./device.js";
 import { lockedReason } from "./catalog.js";
 import { screenRisk, looksLikeInjection } from "./guard.js";
 
@@ -58,7 +58,7 @@ export function phoneApp(key) {
   }
   const name = DESKTOP_APPS[key];
   if (!name) return null;
-  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0))) {
+  for (const sc of routeScans().sort((a, b) => (b.at || 0) - (a.at || 0))) {
     if (sc.platform !== "macos" && sc.platform !== "windows") continue;
     const a = (sc.apps || []).find(x => name.test(x.name || "")), target = targetFor(sc.key);
     if (a && usable(a) && isOnline(target.platform || "", target.device || "")) return { id: a.id, name: a.name, target, desktop: true };

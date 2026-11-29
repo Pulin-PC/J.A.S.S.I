@@ -2,6 +2,18 @@
 // The app asks "anything for me?" with short requests (/api/device/next), does one thing, and reports back
 // (/api/device/result). Every screen tool in tools.js goes through deviceOp(), after the safety guard.
 import { rt } from "./runtime.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// ---------------------------------------------------------------- "this device only"
+// A request from a paired app (the Mac, the phone) says which device it is. While that request runs, and while the
+// brain works on it, every step, every app and every on-device connection is that device's only: asking on the Mac
+// never reaches the phone, even on the same account. A plain browser (no device) can use any device, as before.
+const here = new AsyncLocalStorage();
+export const withDevice = (id, fn) => here.run(String(id || ""), fn);
+export function hereDevice() {
+  const id = here.getStore() || "";
+  return id && rt.state?.devices?.[id] ? id : "";
+}
 
 const enc = new TextEncoder();
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -49,7 +61,10 @@ export function listDevices() {
 function onlineDevice(platform = "", device = "") {
   const hub = rt.deviceHub;
   let best = null;
+  const only = hereDevice();
+  if (only && device && device !== only) return null;    // another device: never from here
   for (const d of Object.values(rt.state.devices || {})) {
+    if (only && d.id !== only) continue;
     if (device && d.id !== device) continue;             // a local app lives on one device
     if (platform && d.platform !== platform) continue;
     const at = hub.seen.get(d.id) || 0;
@@ -124,16 +139,24 @@ export function scanKey(deviceId, platform) {
   return deviceId && rt.state.devices?.[deviceId] ? deviceId : "p:" + (PLATFORMS.includes(platform) ? platform : "unknown");
 }
 export function saveScan(key, scan) { scans()[key] = { ...scan, key }; return scans()[key]; }
-// Every app on every device, newest scan first (the same app on two devices counts once).
+// The app lists J.A.S.S.I may act on right now: this device's only, when the request came from a device.
+export function routeScans() {
+  const all = Object.values(scans()), only = hereDevice();
+  if (!only) return all;
+  const p = rt.state.devices[only].platform;
+  const mine = all.filter(sc => sc.key === only);
+  return mine.length ? mine : all.filter(sc => sc.key === "p:" + p);
+}
+// Every app on every device (or on this device only), newest scan first (the same app on two devices counts once).
 export function allScanned() {
   const seen = new Set(), out = [];
-  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0)))
+  for (const sc of routeScans().sort((a, b) => (b.at || 0) - (a.at || 0)))
     for (const a of sc.apps || []) if (!seen.has(a.id)) { seen.add(a.id); out.push(a); }
   return out;
 }
 // The device that has this app, with its scan: the newest one that does.
 export function findScanned(id) {
-  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0))) {
+  for (const sc of routeScans().sort((a, b) => (b.at || 0) - (a.at || 0))) {
     const app = (sc.apps || []).find(a => a.id === id);
     if (app) return { app, scan: sc, key: sc.key };
   }
@@ -145,6 +168,7 @@ export const targetFor = key => (String(key || "").startsWith("p:") ? { platform
 // Plain words for every way a screen step can fail.
 export const DEVICE_SAY = {
   offline: "I can't reach your device. Open the J.A.S.S.I app on your phone or computer and try again.",
+  locked: "Your phone is locked, so I didn't touch it. Unlock it and try again.",
   timeout: "Your device didn't answer in time.",
   stopped: "Okay, I stopped.",
   blocked_app: "That app is locked. I never work inside money, ID or password apps.",

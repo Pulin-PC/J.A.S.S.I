@@ -248,3 +248,37 @@ test("voice: WhatsApp names said with capitals are the whole name, never part of
   assert.deepEqual(one("whatsapp Aditi Sinha saying good night"), ["message", "Aditi Sinha", "good night"]);
   assert.deepEqual(one("tell Mom I'm home"), ["message", "Mom", "I'm home"]);
 });
+
+test("this device only: asked on the Mac, nothing ever goes to the phone (same account, both online)", async () => {
+  fresh();
+  const { withDevice } = await import("../server/device.js");
+  const { phoneApp } = await import("../server/phone.js");
+  const pair = async (platform, apps) => {
+    const { deviceId, token } = await pairDevice({ platform });
+    const dev = await deviceFor(token);
+    saveScan(deviceId, { at: Date.now(), platform, apps: classifyAll(apps, platform) });
+    return { id: deviceId, dev };
+  };
+  const mac = await pair("macos", [{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }]);
+  const droid = await pair("android", [{ id: "com.whatsapp", name: "WhatsApp" }]);
+  const seen = { [mac.id]: [], [droid.id]: [] };
+  let on = true;
+  for (const d of [mac, droid]) (async () => { while (on) { const op = await nextOp(d.dev, 50); if (!op) continue; seen[d.id].push(op.op);
+    const r = op.op === "chat_send" ? { ok: true, data: { chat: "Aditi Sinha", sent: !!op.args.send, options: [] } } : { ok: true, data: { done: true } };
+    deviceResult(d.dev, { id: op.id, ...r }); } })();
+  autoAnswer(true);
+  try {
+    await new Promise(r => setTimeout(r, 120));   // both have been seen: both online
+    assert.equal(withDevice(mac.id, () => phoneApp("whatsapp")).target.device, mac.id);
+    assert.equal(withDevice(droid.id, () => phoneApp("whatsapp")).id, "com.whatsapp");
+    const r = await withDevice(mac.id, () => call("send_message", { to: "Aditi Sinha", text: "Good night", via: "whatsapp" }, { origin: "you" }));
+    assert.equal(r.ok, true, r.say);
+    assert.ok(seen[mac.id].includes("chat_send"));
+    assert.deepEqual(seen[droid.id], []);                                                        // the phone was never asked anything
+    // A step aimed at the phone from the Mac is refused outright.
+    const { deviceOp } = await import("../server/device.js");
+    const x = await withDevice(mac.id, () => deviceOp("screen_read", {}, 500, { device: droid.id }));
+    assert.equal(x.ok, false); assert.equal(x.error, "offline");
+    assert.deepEqual(seen[droid.id], []);
+  } finally { on = false; }
+});
