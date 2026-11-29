@@ -115,7 +115,7 @@ class ScreenService : AccessibilityService() {
     /** Runs one op from the device channel and returns `{ ok, data? , error? }`. Blocks the channel thread. */
     fun run(op: String, args: JSONObject): JSONObject {
         // "pause", "volume down", "open YouTube" are new commands from the user, not the next step of a job they just stopped.
-        val direct = op == "media" || op == "volume" || op == "open_app" || op == "open_url" || op == "play_search" || op == "list_apps"
+        val direct = op in setOf("media", "volume", "open_app", "open_url", "play_search", "list_apps", "device", "call", "sms", "notifications", "notification_reply")
         if (!direct && SystemClock.uptimeMillis() - tookOverAt < LINGER_MS) {
             trace("$op refused: the user took over")
             tellWebStopped()
@@ -192,6 +192,12 @@ class ScreenService : AccessibilityService() {
         "play_search" -> playSearch(args.optString("id"), args.optString("q"))
         "media" -> media(args.optString("key"))
         "volume" -> volume(args.optString("dir"), args.optInt("level", -1))
+        "device" -> Device.run(this, args.optString("action"), args.optInt("value", -1))
+        "call" -> Device.call(this, args.optString("number").trim())
+        "sms" -> Device.sms(this, args.optString("number").trim(), args.optString("text"))
+        "notifications" -> Listener.list(this)
+        "notification_reply" -> Listener.reply(this, args.optString("key"), args.optString("text"))
+        "screenshot" -> screenshot()
         else -> failure("unknown_op")
     }
 
@@ -302,6 +308,7 @@ class ScreenService : AccessibilityService() {
         if (front.id != lastApp) return failure("stale")   // never act in an app we have not just looked at
         val error = when (args.optString("action")) {
             "tap" -> tap(args, front)
+            "tap_at" -> tapAt(args, front)
             "type" -> type(args, front)
             "scroll" -> scroll(args, front)
             "back" -> global(GLOBAL_ACTION_BACK)
@@ -575,6 +582,68 @@ class ScreenService : AccessibilityService() {
             Thread.sleep(400)
             audio.abandonAudioFocusRequest(request)
         }
+    }
+
+    // ── eyes: a picture of the app in front, for apps that can't be read as text ──────────────
+
+    private class Shot(val app: String, val w: Int, val h: Int, val screenW: Int, val screenH: Int, val at: Long)
+    private var lastShot: Shot? = null   // worker thread only; only its size is kept, never the picture
+
+    /**
+     * A JPEG of the screen, at most 1280 px long, while an allowed app is in front. Never a locked app, a protected
+     * screen, or any screen with a password box on it. Windows marked secure (banking, DRM) come out black anyway.
+     */
+    private fun screenshot(): JSONObject {
+        lastShot = null
+        if (Build.VERSION.SDK_INT < 30) return failure("unsupported")
+        val front = front() ?: return failure(if (hasWindow()) "protected_screen" else "no_screen")
+        refusal(front.id)?.let { return failure(it) }
+        if (hasPasswordBox(front.root)) return failure("secure_field")
+        val got = CountDownLatch(1)
+        var bitmap: android.graphics.Bitmap? = null
+        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(result: ScreenshotResult) {
+                val hw = android.graphics.Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                bitmap = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                result.hardwareBuffer.close()
+                got.countDown()
+            }
+            override fun onFailure(errorCode: Int) { got.countDown() }
+        })
+        got.await(5, TimeUnit.SECONDS)
+        val full = bitmap ?: return failure("failed")
+        if (front()?.id != front.id) return failure("stale")   // the app changed while the picture was taken
+        val scale = minOf(1f, 1280f / maxOf(full.width, full.height))
+        val small = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(full, Math.round(full.width * scale), Math.round(full.height * scale), true) else full
+        val out = java.io.ByteArrayOutputStream()
+        small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
+        lastShot = Shot(front.id, small.width, small.height, full.width, full.height, SystemClock.uptimeMillis())
+        lastApp = front.id
+        return success(JSONObject().put("image", android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
+            .put("mime", "image/jpeg").put("w", small.width).put("h", small.height)
+            .put("app", JSONObject().put("id", front.id).put("name", Apps.name(this, front.packageName))))
+    }
+
+    private fun hasPasswordBox(root: AccessibilityNodeInfo): Boolean {
+        val todo = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        var visited = 0
+        while (todo.isNotEmpty() && visited++ < 4000) {
+            val node = todo.removeFirst()
+            if (node.isVisibleToUser && (node.isPassword || (node.isEditable && Nodes.isSecure(raw(node))))) return true
+            for (i in 0 until node.childCount) node.getChild(i)?.let { todo.add(it) }
+        }
+        return false
+    }
+
+    /** A tap at a point of the last picture, in the same app, within 2 minutes of taking it. Never on the Stop banner. */
+    private fun tapAt(args: JSONObject, front: Front): String? {
+        val shot = lastShot ?: return "stale"
+        if (shot.app != front.id || SystemClock.uptimeMillis() - shot.at > 120_000) return "stale"
+        val x = args.optDouble("x", -1.0); val y = args.optDouble("y", -1.0)
+        if (x < 0 || y < 0 || x >= shot.w || y >= shot.h) return "bad_args"
+        val sx = (x * shot.screenW / shot.w).toFloat(); val sy = (y * shot.screenH / shot.h).toFloat()
+        bannerBox()?.let { if (it.contains(sx.toInt(), sy.toInt())) return "protected_screen" }
+        return if (gesture(Path().apply { moveTo(sx, sy) }, 60)) null else "failed"
     }
 
     /** Media volume: up, down, mute, unmute, or a level from 0 to 100. */
