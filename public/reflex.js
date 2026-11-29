@@ -55,6 +55,9 @@ const OTHER_CHAT = /\b(?:on|via|in|through|over|using)\s+(?:instagram|insta|ig|t
 // One-word messages that are really messages, not surnames.
 const ONE_WORD_MSG = new Set("hi hii hello hey ok okay k yes yeah yep no nope thanks thx ty bye sorry congrats congratulations done coming wait omw lol haha call home late soon".split(" "));
 
+// Capitalised words that start a message, not a name ("Aditi Sinha Good night" → stops before "Good").
+const CAP_NOT_NAME = /^(?:I|I'm|Im|I'll|I've|Hi|Hey|Hello|Ok|Okay|Good|Happy|Thanks|Thank|Sorry|Please|Can|Will|Are|Where|When|What|How|Did|Do|Call|Coming|On|See|Reached|Running|Wait|Yes|No|Saying|That|Tell|Send|Message|WhatsApp|Whatsapp)$/;
+
 // Words that never appear in a chat's name said out loud.
 const NOT_A_NAME_MSG = /\b(?:saying|that|tell|send|message|whatsapp|please|now|tonight|tomorrow|today)\b/i;
 
@@ -307,8 +310,19 @@ export class Parser {
     let r = rest.replace(/^(?:it|this|that)\s+to\s+/i, "").replace(/^to\s+/i, "");
     const lr = r.toLowerCase();
     let name = null, text = "", known = false;
+    // Speech engines write names with capitals: "Aditi Sinha good night (on WhatsApp)" → "Aditi Sinha" + "good night",
+    // "Aditi Sinha" alone → that name, words still to come. Only for two or more capitalised words in a row.
+    const caps = rest.replace(/^(?:it|this|that)\s+to\s+/i, "").replace(/^to\s+/i, "").match(/^((?:[A-Z][\w.'’-]*)(?:\s+[A-Z][\w.'’-]*){1,3})(?=\s|$)(.*)$/);
+    if (caps) {
+      const words = caps[1].split(/\s+/), keep = [];
+      for (const w of words) { if (CAP_NOT_NAME.test(w)) break; keep.push(w); }
+      const after = (words.slice(keep.length).join(" ") + caps[2]).replace(/\s+on\s+whatsapp[.!]?\s*$/i, "").trim();
+      if (keep.length >= 2 && (!after || /^[a-z0-9'"“]|^(?:I|I'm|I'll|I've)\b/.test(after) || CAP_NOT_NAME.test(after.split(/\s+/)[0])) && !/^(?:saying|that|:)/i.test(after)) {
+        name = keep.join(" "); text = after ? " saying " + after : ""; known = true;
+      }
+    }
     // "<name> saying|that|: <text>": the words before the separator are the whole name ("Aditi Sinha", not "Aditi").
-    const sep = r.match(/^(.+?)(?:\s+on\s+whatsapp)?(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say|and say)\s+)(.+)$/i);
+    const sep = !name && r.match(/^(.+?)(?:\s+on\s+whatsapp)?(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say|and say)\s+)(.+)$/i);
     if (sep && looksLikeName(sep[1]) && !/^(?:an?\s+)?(?:whatsapp\s+)?(?:message|text|msg)\b/i.test(sep[1])) {
       const said = stripText(sep[1]).replace(/\s+(?:an?\s+)?(?:quick\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp)$/i, "");
       const hit = this.contacts.find(([n]) => n === said.toLowerCase());

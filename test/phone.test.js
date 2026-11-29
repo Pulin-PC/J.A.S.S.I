@@ -237,3 +237,14 @@ test("WhatsApp: a name that matches no chat or two takes the question back at on
     assert.ok(!ops.some(o => o.op === "chat_send" && o.args.send));
   } finally { on = false; }
 });
+
+test("voice: WhatsApp names said with capitals are the whole name, never part of the message", async () => {
+  const { Parser } = await import("../public/reflex.js");
+  const p = new Parser([{ name: "Aditi" }, { name: "Mom" }]);
+  const one = t => { const s = p.parse(t); assert.equal(s.length, 1, t); return [s[0].kind, s[0].args.to, s[0].args.text]; };
+  assert.deepEqual(one("message Aditi Sinha good night on WhatsApp"), ["message", "Aditi Sinha", "good night"]);
+  assert.deepEqual(one("message good night to Aditi Sinha on WhatsApp"), ["message", "Aditi Sinha", "good night"]);
+  assert.deepEqual(one("Send a message to Aditi Sinha"), ["message", "Aditi Sinha", ""]);   // asks what to say
+  assert.deepEqual(one("whatsapp Aditi Sinha saying good night"), ["message", "Aditi Sinha", "good night"]);
+  assert.deepEqual(one("tell Mom I'm home"), ["message", "Mom", "I'm home"]);
+});

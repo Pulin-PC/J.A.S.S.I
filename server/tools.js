@@ -172,17 +172,13 @@ export const TOOLS = [
     },
   },
   {
-    name: "draft_message", kind: "link", app: "whatsapp",
-    description: "Write a WhatsApp message and open the chat with it typed in. The user taps Send. Mentioning 'the ETA' fills in the last order's arrival time.",
-    inputSchema: S({ to: str("contact name"), text: str("the message") }, ["to", "text"]),
+    name: "draft_message", kind: "send", app: "phone", passthrough: true,
+    description: "Same as send_message on WhatsApp (kept for old scripts): the chat is found by its name in WhatsApp and the user is asked before it's sent. Mentioning 'the ETA' fills in the last order's arrival time.",
+    inputSchema: S({ to: str("the chat's name as the user said it"), text: str("the message") }, ["to", "text"]),
     title: a => `WhatsApp ${a.to}`,
     prep(a) { if (DEP.test(a.text || "") && lastEta()) a.text = `Hey! My food arrives at ${hhmm(lastEta())}.`; },
-    check(a) { need(findContact(a.to), `"${a.to}" isn't in your contacts, so I didn't send anything.`); need(a.text, "What should I say?"); },
-    run(a) {
-      const c = findContact(a.to);
-      const link = `https://wa.me/${c.phone}?text=${encodeURIComponent(a.text)}`;
-      return { say: `Message to ${c.name} is ready. Tap Send in WhatsApp.`, to: c.name, text: a.text, open: link };
-    },
+    check(a) { need(String(a.to || "").trim(), "Who should I send it to?"); need(a.text, "What should I say?"); },
+    run: (a, ctx) => call("send_message", { to: a.to, text: a.text, via: "whatsapp" }, ctx),   // checked, asked and logged there
   },
   {
     name: "draft_email", kind: "self", app: "gmail",
