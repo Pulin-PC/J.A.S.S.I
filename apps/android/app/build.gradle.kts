@@ -21,8 +21,22 @@ android {
         buildConfigField("String", "JASSI_URL", "\"$jassiUrl\"")
     }
     buildFeatures { buildConfig = true }
+    // Releases must always be signed with the SAME key, or installed apps refuse the update (Updater.kt checks it,
+    // and so does Android). The published app is signed with this Mac's key, so that stays the default; release.sh
+    // refuses to publish an APK signed with any other certificate.
+    signingConfigs {
+        create("release") {
+            storeFile = file(providers.gradleProperty("jassiKeystore").orNull ?: "${System.getProperty("user.home")}/.android/debug.keystore")
+            storePassword = providers.gradleProperty("jassiKeystorePassword").orNull ?: "android"
+            keyAlias = providers.gradleProperty("jassiKeyAlias").orNull ?: "androiddebugkey"
+            keyPassword = providers.gradleProperty("jassiKeyPassword").orNull ?: "android"
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

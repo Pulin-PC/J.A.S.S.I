@@ -125,6 +125,8 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
                 ScreenService.instance?.stopFromWeb()
                 done(ok())
             }
+            "updateCheck" -> worker.execute { done(Updater.checkNow(activity, false)) }
+            "updateInstall" -> worker.execute { done(Updater.install(activity)) }
             else -> done(fail("unknown_method"))
         }
     }

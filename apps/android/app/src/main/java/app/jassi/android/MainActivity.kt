@@ -40,6 +40,7 @@ class MainActivity : FragmentActivity() {
     lateinit var web: WebView
         private set
     lateinit var bridge: Bridge
+    private var lastUpdateCheck = 0L
         private set
     lateinit var voice: Voice
         private set
@@ -139,6 +140,11 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         Presence.appOpened(this)
+        // Every time J.A.S.S.I opens: is there a newer version? (at most every 30 minutes)
+        if (System.currentTimeMillis() - lastUpdateCheck > 30 * 60_000L) {
+            lastUpdateCheck = System.currentTimeMillis()
+            Thread { Updater.checkNow(applicationContext, true) }.start()
+        }
         ticker.removeCallbacks(tick)
         tick.run()
     }

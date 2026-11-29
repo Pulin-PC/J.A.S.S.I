@@ -53,7 +53,11 @@ object DeviceChannel {
                     200 -> {
                         backoff.reset()
                         val op = JSONObject(next.body)
-                        val result = service.run(op.optString("op"), op.optJSONObject("args") ?: JSONObject())
+                        val result = if (op.optString("op") == "update_check") {
+                            // The server heard about a new release: ask GitHub and tell the user (Updater.kt).
+                            Thread { Updater.checkNow(context.applicationContext, true) }.start()
+                            JSONObject().put("ok", true).put("data", JSONObject().put("checking", true))
+                        } else service.run(op.optString("op"), op.optJSONObject("args") ?: JSONObject())
                         if (active()) post(pairing, result.put("id", op.opt("id")))
                     }
                     204 -> backoff.reset()
