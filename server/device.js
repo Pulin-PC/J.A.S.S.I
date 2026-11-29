@@ -58,6 +58,8 @@ function onlineDevice(platform = "", device = "") {
   return best;
 }
 
+export const isOnline = (platform = "", device = "") => !!(rt.deviceHub && onlineDevice(platform, device));
+
 // ---------------------------------------------------------------- the device's side
 export async function nextOp(device, waitMs = 0) {
   const hub = rt.deviceHub;
@@ -141,5 +143,15 @@ export const DEVICE_SAY = {
   secure_field: "That's a password box. Please type it yourself.",
   protected_screen: "I'm not allowed to touch that screen. Please do this step yourself.",
   unsupported: "This device can't do that.",
+  stale: "The screen changed before I could do that. I'll look again.",
+  not_found: "That app isn't on your device.",
+  not_opened: "The app didn't open in time.",
+  not_editable: "That isn't a box I can type in.",
+  no_field: "I can't find a box to type in.",
+  not_clickable: "I couldn't tap that.",
+  no_screen: "I can't see the screen right now. Unlock your phone and try again.",
+  no_banner: "I couldn't show the Stop banner, so I didn't touch anything.",
+  bad_args: "I couldn't do that step.",
+  unknown_op: "Update the J.A.S.S.I app on your device to do that.",
 };
 export const deviceSay = e => DEVICE_SAY[e] || "That didn't work on your device.";

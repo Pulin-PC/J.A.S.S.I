@@ -1,0 +1,251 @@
+// Working the real apps on the user's phone (the J.A.S.S.I Android app), end to end:
+// open a link inside the app that owns it, send a message and check it went, play a song or a video,
+// add groceries to a cart, play / pause / skip, volume.
+//
+// Safety: every flow here runs only after its tool passed the guard (tools.js call()). Inside a flow the server
+// checks the screen itself before each tap: the right app is in front, the box holds exactly the approved text,
+// the button says exactly what the flow expects, and nothing it taps can spend money. Locked apps never take part.
+import { rt } from "./runtime.js";
+import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, scans } from "./device.js";
+import { lockedReason } from "./catalog.js";
+import { screenRisk, looksLikeInjection } from "./guard.js";
+
+const friendly = msg => Object.assign(new Error(msg), { friendly: true });
+const need = (cond, msg) => { if (!cond) throw friendly(msg); };
+const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+const norm = s => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Android package names of the apps these flows know, best first.
+export const PHONE_APPS = {
+  whatsapp: ["com.whatsapp", "com.whatsapp.w4b"],
+  instagram: ["com.instagram.android"],
+  youtube: ["com.google.android.youtube"],
+  "youtube music": ["com.google.android.apps.youtube.music"],
+  spotify: ["com.spotify.music"],
+  blinkit: ["com.grofers.customerapp"],
+  zepto: ["com.zeptoconsumerapp"],
+  instamart: ["in.swiggy.android"],
+  bigbasket: ["com.bigbasket.mobileapp"],
+};
+export const SHOPS = ["blinkit", "zepto", "instamart", "bigbasket"];
+const SHOP_SEARCH = {
+  blinkit: q => `https://blinkit.com/s/?q=${q}`,
+  zepto: q => `https://www.zeptonow.com/search?query=${q}`,
+  bigbasket: q => `https://www.bigbasket.com/ps/?q=${q}`,
+};
+const NAME = { whatsapp: "WhatsApp", instagram: "Instagram", youtube: "YouTube", "youtube music": "YouTube Music", spotify: "Spotify", blinkit: "Blinkit", zepto: "Zepto", instamart: "Instamart", bigbasket: "BigBasket" };
+
+export const phoneOnline = () => isOnline("android");
+const screenOff = id => rt.state.settings?.screenApps?.[id] === false;
+const ANDROID = { platform: "android" };
+const online = t => isOnline(t.platform || "android", t.device || "");
+
+// The same apps on a Mac or a Windows PC, by name (their ids differ per store and version).
+const DESKTOP_APPS = { whatsapp: /^whatsapp( desktop)?$/i, spotify: /^spotify( music)?$/i };
+const usable = a => !lockedReason(a) && a.tier !== "avoid" && !screenOff(a.id);
+
+// This app on the user's Android phone, or else on their Mac / Windows PC, when that device is online and has it
+// (and it isn't turned off). `target` is the device that has it: every step of the flow goes there and nowhere else.
+export function phoneApp(key) {
+  for (const id of PHONE_APPS[key] || []) {
+    const hit = findScanned(id);
+    if (!hit || hit.scan.platform !== "android") continue;
+    const a = hit.app, target = targetFor(hit.key);
+    if (usable(a) && online(target)) return { id: a.id, name: a.name || NAME[key] || key, target };
+  }
+  const name = DESKTOP_APPS[key];
+  if (!name) return null;
+  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0))) {
+    if (sc.platform !== "macos" && sc.platform !== "windows") continue;
+    const a = (sc.apps || []).find(x => name.test(x.name || "")), target = targetFor(sc.key);
+    if (a && usable(a) && isOnline(target.platform || "", target.device || "")) return { id: a.id, name: a.name, target, desktop: true };
+  }
+  return null;
+}
+// Play / pause and volume: the phone when it's on, otherwise the computer.
+const controlTarget = () => (phoneOnline() ? ANDROID : {});
+
+async function phone(op, args = {}, ms = 20000, target = ANDROID) {
+  const r = await deviceOp(op, args, ms, target);
+  if (!r.ok) throw friendly(deviceSay(r.error));
+  return r;
+}
+
+// ---------------------------------------------------------------- the screen, as the server sees it
+// One look at the app in front. Shared by the screen_read tool. Screen words are untrusted data: they only ever
+// decide which item to tap, never what to do. Password boxes arrive empty and stay empty.
+export async function readScreen(target = {}) {
+  const r = await deviceOp("screen_read", {}, 20000, target);
+  if (!r.ok) throw friendly(deviceSay(r.error));
+  const d = r.data || {};
+  const app = { id: cut(d.app?.id, 120).toLowerCase(), name: cut(d.app?.name || d.app?.id, 60) || "the app" };
+  rt.deviceHub.last = null;
+  if (d.blocked || lockedReason(app)) throw friendly(`${app.name} is locked. I never look inside money, ID or password apps.`);
+  if (d.protected) throw friendly(deviceSay("protected_screen"));
+  if (screenOff(app.id) || findScanned(app.id)?.app.tier === "avoid") throw friendly(`${app.name} isn't turned on. Turn it on in Settings, under Apps.`);
+  const nodes = (Array.isArray(d.nodes) ? d.nodes : []).slice(0, 300).map((x, i) => ({ n: Number.isInteger(x.n) ? x.n : i, role: cut(x.role, 30) || "item",
+    text: x.secure ? "" : cut(x.text, 200), hint: cut(x.hint, 80), editable: !!x.editable, clickable: !!x.clickable, focused: !!x.focused, secure: !!x.secure }));
+  rt.deviceHub.last = { device: r.device, app, nodes, at: Date.now() };
+  const tricks = nodes.some(x => looksLikeInjection(x.text));
+  const lines = nodes.map(x => `[${x.n}] ${x.role}${x.secure ? " (password box, hidden)" : x.text ? ` "${x.text}"` : ""}${x.hint ? ` (${x.hint})` : ""}${x.editable && !x.secure ? " · can type" : ""}${x.clickable ? " · can tap" : ""}`);
+  return { app, nodes, tricks, lines };
+}
+
+// Look until `pick` finds something in `app` (the screen may still be loading). Null when it never does.
+async function lookFor(app, pick, tries = 6) {
+  for (let i = 0; i < tries; i++) {
+    if (i) await sleep(700);
+    const s = await readScreen(app.target);
+    if (s.app.id !== app.id) continue;   // the app hasn't come to the front yet (or something covered it)
+    const hit = pick(s.nodes, s);
+    if (hit) return { ...s, hit };
+  }
+  return null;
+}
+
+// One step on the phone, after the flow checked the screen. Never a button that can spend money.
+async function step(app, args, label = "") {
+  need(screenRisk(label) !== "spend", "That button can spend money, so I stopped. Please do that step yourself.");
+  await phone("screen_act", args, 20000, app.target);
+  rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
+}
+
+export async function openIn(app, url) {
+  const r = await phone("open_url", { url, id: app.id }, 25000, app.target);
+  rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
+  rt.deviceHub.last = null;
+  return r.data || {};
+}
+
+// Any web address, opened inside the app on the phone that owns it (WhatsApp, Instagram, YouTube, Blinkit…).
+// Null when no phone is online or no app there owns the link: the caller opens the website instead.
+export async function openLinkOnPhone(url) {
+  if (!isOnline()) return null;
+  const r = await deviceOp("open_url", { url }, 25000, controlTarget());
+  if (!r.ok || !r.data?.app || r.data.app === "browser") return null;   // no app for it there: the caller opens the website
+  const id = String(r.data.app).toLowerCase();
+  rt.deviceHub.sessions.set(id, Date.now() + SESSION_MS);
+  rt.deviceHub.target = { device: r.device };
+  rt.deviceHub.last = null;
+  return { id, name: findScanned(id)?.app.name || id, how: r.data.how };
+}
+
+const label = x => x.text || x.hint || "";
+const isSend = x => !x.editable && /^send( message)?$/i.test(label(x).trim());   // not always marked tappable (Instagram): the phone then taps where a finger would
+const sameText = (shown, text) => { const a = norm(shown), b = norm(text).slice(0, 200); return !!a && (a === b || (b.length >= 200 && a.startsWith(b.slice(0, 190)))); };
+
+// ---------------------------------------------------------------- send a message (and check it went)
+// The user already said yes to this exact text going to this exact person (kind "send"). The flow only taps Send
+// when the chat box holds that text, in that app.
+export async function sendMessage({ via, to, text, phoneNo, handle }) {
+  const app = phoneApp(via);
+  need(app, `${NAME[via] || via} isn't on your phone, or the J.A.S.S.I app there is closed.`);
+  if (via === "whatsapp") {
+    need(phoneNo, `I don't have ${to}'s phone number.`);
+    await openIn(app, `https://wa.me/${phoneNo}?text=${encodeURIComponent(text)}`);
+  } else {
+    need(handle, `I need ${to}'s Instagram username. Say it like "@riya.sharma".`);
+    await openIn(app, `https://ig.me/m/${encodeURIComponent(handle)}`);
+  }
+  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via !== "whatsapp")));
+  need(s, via === "whatsapp" ? `WhatsApp didn't open the chat with ${to}. Is that number on WhatsApp?` : `Instagram didn't open the chat with ${to}.`);
+  if (!sameText(s.hit.text, text)) {
+    await step(app, { action: "type", n: s.hit.n, text });
+    s = await lookFor(app, nodes => nodes.find(x => x.editable && sameText(x.text, text)), 3);
+    need(s, `I couldn't type the message in ${app.name}. Nothing was sent.`);
+  }
+  const box = s.hit;
+  const send = s.nodes.find(isSend);
+  need(send, `I typed the message to ${to} in ${app.name}, but I can't find the Send button. Please tap Send.`);
+  await step(app, { action: "tap", n: send.n }, label(send));
+  // Check it went: the box is empty again (or doesn't hold the text any more).
+  const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure); return b && !sameText(b.text, text) ? b : null; }, 4);
+  if (!after) return { say: `I tapped Send to ${to} in ${app.name}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };
+  return { say: `Sent to ${to} on ${app.name}.`, to, text, sent: true, app: { id: app.id, name: app.name }, box: box.n };
+}
+
+// ---------------------------------------------------------------- play music or a video
+const VIDEO = /\b\d[\d.,]*\s*(?:[KMB]|thousand|million|billion|lakh|crore)?\s+views?\b|\b\d+\s+(seconds?|minutes?|hours?)\b|\bplay video\b/i;
+const NOT_RESULT = /^(search|cancel|clear|back|home|your library|library|premium|create|songs|artists|albums|playlists|podcasts( & shows)?|profiles|genres|top|all|filters?|shorts|subscriptions|you|explore|more options|navigate up|voice search|cast)$/i;
+
+export async function play({ q, where }) {
+  const key = where === "spotify" || where === "youtube music" ? where : "youtube";
+  const app = phoneApp(key);
+  if (!app) return null;   // not on the phone: the caller opens the web link
+  if (key !== "youtube") {
+    // The music app's own play-from-search (what voice assistants use): the top match starts playing.
+    const r = await deviceOp("play_search", { id: app.id, q }, 20000, app.target);
+    if (r.ok && r.data?.playing) return { say: `Playing ${q} on ${app.name}.`, playing: true, app };
+    // Not supported or nothing started: search in the app and tap the first result.
+    const spot = app.desktop ? `https://open.spotify.com/search/${encodeURIComponent(q)}` : `spotify:search:${encodeURIComponent(q)}`;   // computers take the web link and hand it to the app
+    await openIn(app, key === "spotify" ? spot : `https://music.youtube.com/search?q=${encodeURIComponent(q)}`);
+    const s = await lookFor(app, nodes => nodes.find(x => x.clickable && !x.editable && x.text.length > 2 && !NOT_RESULT.test(x.text.trim()) && norm(x.text).includes(norm(q).split(" ")[0]) && !screenRisk(x.text)));
+    need(s, `I opened ${q} in ${app.name}. Tap the song to play it.`);
+    await step(app, { action: "tap", n: s.hit.n }, s.hit.text);
+    return { say: `Playing ${cut(s.hit.text.split(" · ")[0], 60)} on ${app.name}.`, playing: true, app };
+  }
+  const opened = await openIn(app, `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
+  let s = await lookFor(app, nodes => nodes.find(x => VIDEO.test(x.text) && !screenRisk(x.text)), opened.how === "home" ? 2 : 6);
+  if (!s) {   // the link landed on the home screen: search like a person
+    await searchOnScreen(app, q);
+    s = await lookFor(app, nodes => nodes.find(x => VIDEO.test(x.text) && !screenRisk(x.text)));
+  }
+  need(s, `I searched YouTube for ${q}. Tap a video to play it.`);
+  await step(app, { action: "tap", n: s.hit.n }, s.hit.text);
+  return { say: `Playing ${cut(s.hit.text.split(/\s+[-–—]\s+/)[0], 80)} on YouTube.`, playing: true, app };
+}
+
+// Tap the app's search bar, type, press Enter. Only boxes that say they search.
+async function searchOnScreen(app, q) {
+  const s = await lookFor(app, nodes => nodes.find(x => !x.secure && (x.editable || x.clickable) && /search/i.test(label(x))), 4);
+  need(s, `I couldn't find the search bar in ${app.name}.`);
+  await step(app, { action: "type", n: s.hit.n, text: q });
+  await step(app, { action: "key", key: "enter" }).catch(() => {});   // many apps search as you type
+  await sleep(600);
+}
+
+// ---------------------------------------------------------------- groceries: search and add to the cart
+// Adding to a cart spends nothing. Checking out does, and it is never done here: "Proceed to pay" needs a fingerprint.
+const NOT_NAME = /^(add|ad|new|sponsored|bestseller|sold out|out of stock|notify me)$|^(₹|rs\.?\s?\d)|^\d+\s*(mins?|hrs?)\b|^\d+(\.\d+)?\s*(ml|l|ltr|g|gm|kg|pcs?|pack|units?)\b|^\d+%|\boff$/i;
+export async function addToCart({ item, from = "blinkit" }) {
+  const shop = SHOPS.includes(from) ? from : "blinkit";
+  const app = phoneApp(shop);
+  if (!app) return null;
+  const q = encodeURIComponent(item);
+  const opened = SHOP_SEARCH[shop] ? await openIn(app, SHOP_SEARCH[shop](q)) : await openIn(app, "https://" + { instamart: "www.swiggy.com/instamart" }[shop]);
+  const findAdd = nodes => nodes.find(x => x.clickable && isAdd(x)) || nodes.find(isAdd);
+  let s = await lookFor(app, findAdd, opened.how === "link" ? 6 : 2);
+  if (!s) {
+    await searchOnScreen(app, item);
+    s = await lookFor(app, findAdd);
+  }
+  need(s, `I searched ${app.name} for ${item} but found nothing to add.`);
+  const i = s.nodes.indexOf(s.hit);
+  // The product's name: the nearest words above its ADD button that aren't a price, a size or a delivery time.
+  const name = s.nodes.slice(Math.max(0, i - 8), i).reverse().find(x => x.text.length > 3 && !NOT_NAME.test(x.text.trim()))?.text || item;
+  const before = s.nodes.filter(findAddOne).length;
+  await step(app, { action: "tap", n: s.hit.n }, label(s.hit));
+  const after = await lookFor(app, nodes => nodes.filter(findAddOne).length < before || nodes.some(x => /view cart|\b\d+\s+items?\b|added/i.test(x.text)) ? nodes : null, 3);
+  const what = cut(name, 60);
+  if (!after) return { say: `I tapped ADD for ${what} in ${app.name}. Please check your cart.`, item: what, added: "unconfirmed", app };
+  return { say: `Added ${what} to your ${app.name} cart. Say "check out" when you're ready; paying needs your fingerprint.`, item: what, added: true, app };
+}
+const isAdd = x => /^add( to cart)?$/i.test(label(x).trim());
+const findAddOne = isAdd;
+
+// ---------------------------------------------------------------- play / pause / skip, volume
+export async function media(action) {
+  need(isOnline(), "I can control music from the J.A.S.S.I app on your phone or computer. Open it there and try again.");
+  const r = await phone("media", { key: action }, 20000, controlTarget());
+  if (action === "play" && r.data?.playing === false) return { say: "I pressed play, but nothing started. Tap play in the app.", playing: false };
+  if (action === "pause" && r.data?.playing === true) return { say: "I pressed pause, but something is still playing.", playing: true };
+  const words = { play: "Playing.", pause: "Paused.", toggle: r.data?.playing ? "Playing." : "Paused.", next: "Next one.", previous: "Going back one.", stop: "Stopped." };
+  return { say: words[action] || "Done.", playing: !!r.data?.playing };
+}
+export async function volume(dir, level) {
+  need(isOnline(), "I can change the volume from the J.A.S.S.I app on your phone or computer. Open it there and try again.");
+  const r = await phone("volume", { dir, ...(dir === "set" ? { level } : {}) }, 20000, controlTarget());
+  const lv = Number(r.data?.level);
+  return { say: dir === "mute" ? "Muted." : Number.isFinite(lv) ? `Volume ${lv}%.` : "Done.", level: lv };
+}

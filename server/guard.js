@@ -48,9 +48,12 @@ export function decide({ tool, kind, args = {}, amount = 0, origin = "you", bloc
     if (s.locked) return { level: "block", reason: "money, ID and password apps stay locked" };
     if (!s.app) return { level: "block", reason: "I have to look at the screen first" };
     if (!s.allowed) return { level: "block", reason: `${s.appName || "that app"} isn't turned on. Turn it on in Settings, under Apps` };
-    const press = s.action === "tap" || s.action === "key";
+    const press = s.action === "tap" || s.action === "key";   // (a key with no risk falls through to the session rule)
     if (press) {
-      const risk = s.action === "key" ? "commit" : screenRisk(s.label);
+      // Enter sends in a chat box but only searches in a search box (the box's own words say which). Tab and Escape change nothing.
+      const risk = s.action !== "key" ? screenRisk(s.label)
+        : s.key !== "enter" ? ""
+        : /\b(search|find|look for|query)\b/i.test(s.label || "") && !screenRisk(s.label) ? "" : "commit";
       if (risk === "spend") return { level: "fingerprint", reason: "this button can spend money" };
       if (risk === "commit") return { level: "confirm", reason: "this can send or change something for good" };
       if (s.action === "tap" && !String(s.label || "").trim()) return { level: "confirm", reason: "this button has no name, so I can't tell what it does" };

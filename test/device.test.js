@@ -208,6 +208,8 @@ test("open_app: the installed app on the device first, then the website, otherwi
     const nope = await call("open_app", { app: "zzqx" }, { origin: "voice" });
     assert.equal(nope.ok, false); assert.match(nope.say, /couldn't find "zzqx"/);
     assert.equal((await call("open_app", { app: "phonepe" }, { origin: "voice" })).ok, false);   // locked: never opened
-    assert.equal(ops.length, 2);
+    assert.equal(ops.filter(o => o.op === "open_app").length, 2);
+    // A website is first offered to the device, in case an installed app owns it (WhatsApp, Spotify…); this one has none.
+    assert.deepEqual(ops.filter(o => o.op === "open_url").map(o => o.args.url), ["https://www.instagram.com"]);
   } finally { stop(); }
 });

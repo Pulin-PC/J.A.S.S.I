@@ -10,7 +10,7 @@
 
 export const STABLE_MS = 140;
 
-const VERBS = "email|draft|open|launch|start|close|search|type|google|look up|find|play|pause|resume|skip|message|text|whatsapp|send|tell|" +
+const VERBS = "email|draft|open|launch|start|close|search|type|google|look up|find|play|pause|resume|unpause|skip|next|previous|mute|unmute|volume|turn|message|text|whatsapp|send|tell|" +
   "set|remind|note|order|get me|pay|transfer|navigate|take me|directions|add|put|schedule|create|make|book|read|check|" +
   "show|give|stop|call|save|write|brief|what|how";
 const SPLIT = new RegExp(
@@ -61,7 +61,7 @@ const NOT_A_NAME = /['’]s\b|\b(?:chat|chats|dm|dms|inbox|profile|page|account|
 // Short names people say for an app.
 export const APP_ALIAS = { vscode: "visual studio code", "vs code": "visual studio code", yt: "youtube", "you tube": "youtube", "yt music": "youtube music", gmaps: "google maps", insta: "instagram", wa: "whatsapp" };
 
-export const ENGINES = "google|youtube|amazon|flipkart|wikipedia|github|reddit|linkedin|spotify|maps|google maps|swiggy|zomato";
+export const ENGINES = "google|youtube|amazon|flipkart|wikipedia|github|reddit|linkedin|spotify|maps|google maps|swiggy|zomato|blinkit|zepto";
 
 export class Step {
   constructor(kind, args = {}, opts = {}) {
@@ -183,6 +183,9 @@ export class Parser {
       const [amt, to] = new RegExp(`^${AMT}$`, "i").test(m[1].trim()) ? [m[1], m[2]] : [m[2], m[1]];
       return S("pay", { to: stripText(to), amount: money(amt), note: stripText(m[3] || "") }, { free: true });
     }
+    // Groceries from Blinkit / Zepto / BigBasket go into the cart in the app; paying stays a separate, fingerprinted step.
+    if ((m = c.match(/^(?:order|get me|buy)\s+(.+?)\s+(?:from|on)\s+(blinkit|zepto|bigbasket)$/i)))
+      return S("add_to_cart", { item: stripText(m[1]).replace(/^(?:some|a|an|the)\s+/i, ""), from: m[2].toLowerCase() }, { free: true });
     if ((m = c.match(/^(?:order|get me|buy)\s+(.+?)(?:\s+(?:from|on)\s+(swiggy|zomato|instamart))?$/i)))
       return S("order", { item: stripText(m[1]).replace(/^(my|the|a|an|some)\s+/i, ""), from: (m[2] || "swiggy").toLowerCase() }, { free: true });
 
@@ -224,6 +227,22 @@ export class Parser {
     }
     if ((m = c.match(/^(?:take|make|create|add|write)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(?:saying|that|to say|about|:))?\s*(.*)$/i)) || (m = c.match(/^note(?:\s+down)?\s+(.+)$/i)))
       return S("note", { text: stripText(m[1]) }, { free: true });
+
+    // ---- music controls and volume (whatever is playing on the phone)
+    const MEDIA = "(?:\\s+(?:the\\s+)?(?:music|song|track|video|playback|audio|podcast|it|this|spotify|youtube))?";
+    if (new RegExp(`^(?:pause|hold)${MEDIA}$`, "i").test(lc) || /^stop\s+(?:the\s+)?(?:music|song|video|playback|audio|podcast)$/.test(lc)) return S("media", { action: "pause" });
+    if (new RegExp(`^(?:resume|unpause|continue playing|keep playing|play)${MEDIA}$`, "i").test(lc) && !/^play\s+(?:this|it|spotify|youtube)$/.test(lc) || /^(resume|unpause)$/.test(lc)) return S("media", { action: "play" });
+    if (/^(?:(?:play\s+(?:the\s+)?)?next(?:\s+(?:song|track|video|one))?|skip(?:\s+(?:this|the))?(?:\s+(?:song|track|video|one))?)$/.test(lc)) return S("media", { action: "next" });
+    if (/^(?:(?:play\s+(?:the\s+)?)?(?:previous|last)\s+(?:song|track|video|one)|previous|go back (?:a|one) (?:song|track))$/.test(lc)) return S("media", { action: "previous" });
+    if ((m = lc.match(/^(?:set\s+(?:the\s+)?)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:%|percent)?$/))) return S("volume", { dir: "set", level: Math.min(100, +m[1]) });
+    if (/^(?:turn\s+(?:it|the\s+(?:volume|music|sound))\s+up|volume\s+up|(?:increase|raise)\s+(?:the\s+)?volume|louder)$/.test(lc)) return S("volume", { dir: "up" });
+    if (/^(?:turn\s+(?:it|the\s+(?:volume|music|sound))\s+down|volume\s+down|(?:decrease|lower|reduce)\s+(?:the\s+)?volume|quieter|softer)$/.test(lc)) return S("volume", { dir: "down" });
+    if (/^mute(?:\s+(?:the\s+)?(?:music|sound|volume|phone|it))?$/.test(lc)) return S("volume", { dir: "mute" });
+    if (/^unmute(?:\s+(?:the\s+)?(?:music|sound|volume|phone|it))?$/.test(lc)) return S("volume", { dir: "unmute" });
+
+    // ---- groceries: into the cart (paying is always a separate step)
+    if ((m = c.match(/^(?:add|put)\s+(.+?)\s+(?:to|in|into)\s+(?:my\s+|the\s+)?(?:(blinkit|zepto|instamart|bigbasket)\s+)?(?:cart|basket)(?:\s+(?:on|in|from)\s+(blinkit|zepto|instamart|bigbasket))?$/i)))
+      return S("add_to_cart", { item: stripText(m[1]).replace(/^(?:some|a|an|the)\s+/i, ""), from: (m[2] || m[3] || "blinkit").toLowerCase() }, { free: true });
 
     // ---- search, music, maps
     if ((m = c.match(new RegExp(`^(?:search\\s+(?:on\\s+)?)?(${ENGINES})\\s+for\\s+(.+)$`, "i"))))

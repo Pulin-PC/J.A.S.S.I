@@ -1,11 +1,12 @@
 // The plugs: every tool J.A.S.S.I can use, one shape for all of them.
 // The same list is served to the dashboard, the AI brain and any MCP client (server/mcp.js).
 // call() is the ONLY way to run a tool: it asks the guard, waits for your OK when needed, runs, and writes the diary.
-import { decide, looksLikeInjection } from "./guard.js";
+import { decide, looksLikeInjection, screenRisk } from "./guard.js";
 import { rt, hhmm } from "./runtime.js";
 import { businessMetrics } from "./metrics.js";
 import { SITES, APP_ALIAS } from "../public/reflex.js";
-import { deviceOp, deviceSay, SESSION_MS, allScanned } from "./device.js";
+import { deviceOp, deviceSay, SESSION_MS, allScanned, findScanned, targetFor } from "./device.js";
+import { phoneApp, readScreen, sendMessage, play as playOnPhone, addToCart, openIn, openLinkOnPhone, media, volume, SHOPS } from "./phone.js";
 import { lockedReason } from "./catalog.js";
 import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
@@ -23,6 +24,13 @@ function findContact(name) {
   const n = String(name || "").toLowerCase().trim();
   return rt.demo.contacts.find(c => c.name.toLowerCase() === n || (c.aliases || []).some(a => a === n))
     || rt.demo.contacts.find(c => c.name.toLowerCase().startsWith(n) && n.length >= 3);
+}
+// Someone's Instagram username: "@handle" said out loud, or the one saved on the contact. Never a guess.
+function instaHandle(who) {
+  const w = String(who || "").trim();
+  const m = w.match(/^@([a-z0-9._]{1,30})$/i);
+  if (m) return m[1].toLowerCase();
+  return findContact(w)?.instagram?.replace(/^@/, "") || "";
 }
 // A contact's name or a plain address -> where the email goes. Anything else is refused (no header tricks).
 function mailTo(who) {
@@ -49,6 +57,8 @@ const SEARCH = {
   spotify: q => `https://open.spotify.com/search/${q}`, maps: q => `https://www.google.com/maps/search/${q}`,
   "google maps": q => `https://www.google.com/maps/search/${q}`, swiggy: q => `https://www.swiggy.com/search?query=${q}`,
   zomato: q => `https://www.zomato.com/bangalore/search?q=${q}`,
+  blinkit: q => `https://blinkit.com/s/?q=${q}`, zepto: q => `https://www.zeptonow.com/search?query=${q}`,
+  instagram: q => `https://www.instagram.com/explore/search/keyword/?q=${q}`,
 };
 
 // ---- screen control (the native apps): which app is in front, and may J.A.S.S.I work in it?
@@ -64,19 +74,26 @@ function findScreenApp(q) {
     || scanned().find(a => n.length >= 3 && lc(a).split(/[\s.]+/).includes(n))           // "chrome" → Google Chrome
     || scanned().find(a => n.length >= 4 && lc(a).replace(/\s+/g, "").includes(n.replace(/\s+/g, "")));   // "whatsappdesktop" → WhatsApp Desktop
 }
-const siteFor = t => SITES[t] || (/^[\w-]+\.(com|in|org|io|dev|ai|net|co|app|me|tv)(\/\S*)?$/.test(t) ? "https://" + t : null);
+const siteFor = t => SITES[t] || (/^(https?:\/\/)?([\w-]+\.)+(com|in|org|io|dev|ai|net|co|app|me|tv|link)(\/\S*)?$/i.test(t) ? (/^https?:/i.test(t) ? t : "https://" + t) : null);
 // Facts for the guard about one screen step. They come from the device's last report, never from the AI's words.
 function screenFacts(a, target) {
   const hub = rt.deviceHub, last = hub?.last;
   const app = target || (last && Date.now() - last.at < 2 * 60e3 ? last.app : null);
   if (!app) return { screen: {} };
-  const node = target ? null : last.nodes.find(x => x.n === Number(a.n));
+  const node = target ? null : a.action === "key" ? last.nodes.find(x => x.focused && x.editable) : last.nodes.find(x => x.n === Number(a.n));
   return { screen: { app: app.id, appName: app.name, locked: !!lockedReason(app), allowed: screenOn(app.id), action: target ? "open" : a.action, key: a.key,
     label: node ? node.text || node.hint || "" : "", session: (hub.sessions.get(app.id) || 0) > Date.now() } };
 }
-async function onDevice(op, args) {
+// The device that has this app (a phone's app ids mean nothing to a Mac). Remembered so the next look and taps go there too.
+function targetOf(appId) {
+  const hit = findScanned(appId);
+  const t = hit ? targetFor(hit.key) : {};
+  if (rt.deviceHub) rt.deviceHub.target = t;
+  return t;
+}
+async function onDevice(op, args, target = {}) {
   if (!rt.deviceHub) throw new Oops(deviceSay("offline"));
-  const r = await deviceOp(op, args);
+  const r = await deviceOp(op, args, 20000, target);
   if (!r.ok) throw new Oops(deviceSay(r.error));
   return r;
 }
@@ -241,18 +258,26 @@ export const TOOLS = [
   {
     name: "web_search", kind: "link", app: "browser",
     description: "Search the web, YouTube, Amazon, maps etc. Opens the results.",
-    inputSchema: S({ q: str("search words"), engine: str("google | youtube | amazon | flipkart | wikipedia | github | reddit | maps | swiggy | zomato") }, ["q"]),
+    inputSchema: S({ q: str("search words"), engine: str("google | youtube | spotify | amazon | flipkart | wikipedia | github | reddit | maps | swiggy | zomato | blinkit | zepto | instagram") }, ["q"]),
     title: a => `Search ${a.engine || "google"}: ${a.q}`,
     check: a => need(a.q, "Search for what?"),
-    run: a => ({ say: `Here's ${a.engine || "google"} for "${a.q}".`, open: (SEARCH[a.engine] || SEARCH.google)(encodeURIComponent(a.q)) }),
+    async run(a) {
+      const url = (SEARCH[a.engine] || SEARCH.google)(encodeURIComponent(a.q));
+      // On the phone, YouTube, Spotify, Blinkit… searches open in the app itself.
+      const inApp = a.engine && a.engine !== "google" && await openLinkOnPhone(url).catch(() => null);
+      if (inApp) return { say: `Here's ${inApp.name} for "${a.q}".`, app: { id: inApp.id, name: inApp.name } };
+      return { say: `Here's ${a.engine || "google"} for "${a.q}".`, open: url };
+    },
   },
   {
     name: "play", kind: "link", app: "youtube",
-    description: "Play a song, artist or video on YouTube / YouTube Music / Spotify.",
+    description: "Play a song, artist or video on YouTube / YouTube Music / Spotify. On the user's Android phone it starts playing in the app itself (the top match).",
     inputSchema: S({ q: str("what to play"), where: str("youtube | youtube music | spotify") }, ["q"]),
     title: a => `Play ${a.q}`,
     check: a => need(a.q, "Play what?"),
-    run(a) {
+    async run(a) {
+      const onPhone = await playOnPhone({ q: a.q, where: String(a.where || "youtube").toLowerCase() });
+      if (onPhone) return { ...onPhone, app: { id: onPhone.app.id, name: onPhone.app.name } };
       const q = encodeURIComponent(a.q);
       const open = a.where === "spotify" ? `https://open.spotify.com/search/${q}` : a.where === "youtube music" ? `https://music.youtube.com/search?q=${q}` : `https://www.youtube.com/results?search_query=${q}`;
       return { say: `Playing ${a.q}.`, open };
@@ -281,10 +306,13 @@ export const TOOLS = [
       if (app && lockedReason(app)) throw new Oops(deviceSay("blocked_app"));
       if (app) {
         try {
-          await onDevice("open_app", { id: app.id });
+          await onDevice("open_app", { id: app.id }, targetOf(app.id));
           return { say: `Opening ${app.name}.`, app: { id: app.id, name: app.name } };
         } catch (e) { if (!url) throw e; }      // device not reachable: the website still works
       }
+      // A web address the phone has an app for (wa.me, instagram.com/direct/inbox, youtube.com/results…): open it in that app.
+      const inApp = url && await openLinkOnPhone(url).catch(() => null);
+      if (inApp) return { say: `Opening ${inApp.name}.`, app: { id: inApp.id, name: inApp.name } };
       return { say: `Opening ${a.app}.`, open: url };
     },
   },
@@ -373,6 +401,63 @@ export const TOOLS = [
     run: (a, ctx) => call(a.tool, a.args && typeof a.args === "object" ? a.args : {}, ctx),   // the real tool passes the guard itself
   },
   {
+    name: "send_message", kind: "send", app: "phone",
+    description: "Send a WhatsApp or Instagram message for the user from their Android phone: it opens the chat in the real app, types the message, taps Send and checks it went. The user is asked first. Instagram needs the person's username (@handle) unless the contact has one. Without the phone app online, WhatsApp opens with the message typed in and the user taps Send.",
+    inputSchema: S({ to: str("contact name, or @username on Instagram"), text: str("the message"), via: str("whatsapp | instagram") }, ["to", "text"]),
+    title: a => `Send ${a.via === "instagram" ? "an Instagram" : "a WhatsApp"} message to ${a.to}`,
+    prep(a) {
+      a.via = /insta|\big\b/i.test(a.via || "") ? "instagram" : "whatsapp";
+      if (DEP.test(a.text || "") && lastEta()) a.text = `Hey! My food arrives at ${hhmm(lastEta())}.`;
+    },
+    check(a) {
+      need(typeof a.text === "string" && a.text.trim() && a.text.length <= 2000, "What should I say?");
+      if (a.via === "whatsapp") need(findContact(a.to)?.phone, `"${a.to}" isn't in your contacts, so I didn't send anything.`);
+      else need(instaHandle(a.to), `I need ${a.to}'s Instagram username. Say it like "@riya.sharma".`);
+    },
+    async run(a) {
+      const c = findContact(a.to), handle = a.via === "instagram" ? instaHandle(a.to) : "";
+      const who = c?.name || "@" + handle;
+      if (!phoneApp(a.via)) {
+        if (a.via === "whatsapp") return { say: `Message to ${who} is ready. Tap Send in WhatsApp.`, to: who, text: a.text, sent: false, open: `https://wa.me/${c.phone}?text=${encodeURIComponent(a.text)}` };
+        return { say: `I opened your Instagram chat with ${who}. Type the message and tap Send: I can only send it myself from the J.A.S.S.I Android app.`, to: who, text: a.text, sent: false, open: `https://ig.me/m/${encodeURIComponent(handle)}` };
+      }
+      return sendMessage({ via: a.via, to: who, text: a.text, phoneNo: c?.phone, handle });
+    },
+  },
+  {
+    name: "add_to_cart", kind: "self", app: "phone",
+    description: "Find a grocery item on Blinkit, Zepto, Instamart or BigBasket and add the top match to the cart, in the app on the user's Android phone. Never checks out: paying is a separate step that needs the user's fingerprint.",
+    inputSchema: S({ item: str("what to add, e.g. 'amul milk 1 litre'"), from: str("blinkit | zepto | instamart | bigbasket") }, ["item"]),
+    title: a => `Add ${a.item} to your ${a.from || "Blinkit"} cart`,
+    prep(a) { a.from = SHOPS.includes(String(a.from || "").toLowerCase()) ? String(a.from).toLowerCase() : "blinkit"; },
+    check: a => need(String(a.item || "").trim(), "What should I add?"),
+    async run(a) {
+      const r = await addToCart({ item: a.item, from: a.from });
+      if (r) return { ...r, app: { id: r.app.id, name: r.app.name } };
+      const url = (SEARCH[a.from] || SEARCH.blinkit)(encodeURIComponent(a.item));
+      return { say: `Here's ${a.from} for ${a.item}. Tap ADD on the one you want: I can add it myself from the J.A.S.S.I Android app.`, open: url };
+    },
+  },
+  {
+    name: "media", kind: "self", app: "phone",
+    description: "Play, pause, skip to the next or previous song or video, or stop, in whatever is playing on the user's phone (Spotify, YouTube Music, YouTube, podcasts).",
+    inputSchema: S({ action: str("play | pause | toggle | next | previous | stop") }, ["action"]),
+    title: a => ({ play: "Play", pause: "Pause", toggle: "Play / pause", next: "Next track", previous: "Previous track", stop: "Stop music" })[a.action] || "Music",
+    check: a => need(["play", "pause", "toggle", "next", "previous", "stop"].includes(a.action), "I can play, pause, skip or go back."),
+    run: a => media(a.action),
+  },
+  {
+    name: "volume", kind: "self", app: "phone",
+    description: "Change the media volume on the user's phone: up, down, mute, unmute, or set a level from 0 to 100.",
+    inputSchema: S({ dir: str("up | down | mute | unmute | set"), level: { type: "number", description: "0-100, with dir=set" } }, ["dir"]),
+    title: a => a.dir === "set" ? `Volume to ${a.level}%` : `Volume ${a.dir}`,
+    check(a) {
+      need(["up", "down", "mute", "unmute", "set"].includes(a.dir), "I can turn it up or down, mute it, or set a level.");
+      if (a.dir === "set") need(Number.isFinite(Number(a.level)) && a.level >= 0 && a.level <= 100, "Say a level from 0 to 100.");
+    },
+    run: a => volume(a.dir, Math.round(Number(a.level))),
+  },
+  {
     name: "screen_open", kind: "screen", app: "screen",
     description: "Bring an app to the front on the user's phone or computer, so you can look at it (screen_read) and work in it (screen_act). Only apps the user turned on for screen control. Use this for apps that have no tool of their own.",
     inputSchema: S({ app: str("the app's name, as it appears on the device") }, ["app"]),
@@ -381,7 +466,7 @@ export const TOOLS = [
     guard: a => screenFacts(a, findScreenApp(a.app)),
     async run(a) {
       const app = findScreenApp(a.app);
-      await onDevice("open_app", { id: app.id });
+      await onDevice("open_app", { id: app.id }, targetOf(app.id));
       rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
       rt.deviceHub.last = null;
       return { say: `${app.name} is open.`, app: { id: app.id, name: app.name } };
@@ -394,23 +479,14 @@ export const TOOLS = [
     title: () => "Look at the screen",
     untrusted: true,
     async run() {
-      const r = await onDevice("screen_read", {});
-      const d = r.data || {};
-      const app = { id: cut(d.app?.id, 120).toLowerCase(), name: cut(d.app?.name || d.app?.id, 60) || "the app" };
-      rt.deviceHub.last = null;
-      if (d.blocked || lockedReason(app)) throw new Oops(`${app.name} is locked. I never look inside money, ID or password apps.`);
-      if (!screenOn(app.id)) throw new Oops(`${app.name} isn't turned on. Turn it on in Settings, under Apps.`);
-      const nodes = (Array.isArray(d.nodes) ? d.nodes : []).slice(0, 300).map((x, i) => ({ n: Number.isInteger(x.n) ? x.n : i, role: cut(x.role, 30) || "item",
-        text: x.secure ? "" : cut(x.text, 200), hint: cut(x.hint, 80), editable: !!x.editable, clickable: !!x.clickable, secure: !!x.secure }));
-      rt.deviceHub.last = { device: r.device, app, nodes, at: Date.now() };
-      const tricks = nodes.some(x => looksLikeInjection(x.text));
-      const lines = nodes.map(x => `[${x.n}] ${x.role}${x.secure ? " (password box, hidden)" : x.text ? ` "${x.text}"` : ""}${x.hint ? ` (${x.hint})` : ""}${x.editable && !x.secure ? " · can type" : ""}${x.clickable ? " · can tap" : ""}`);
+      if (!rt.deviceHub) throw new Oops(deviceSay("offline"));
+      const { app, nodes, tricks, lines } = await readScreen(rt.deviceHub.target || {});
       return { say: `I'm looking at ${app.name}.${tricks ? " Some words on the screen try to give me orders. I ignored them." : ""}`, app, items: nodes.length, screen: lines.join("\n") };
     },
   },
   {
     name: "screen_act", kind: "screen", app: "screen",
-    description: "Do ONE thing in the app in front: tap item n, type text into item n, scroll, go back, or press a key. Call screen_read first and again after the screen changes. Buttons that send, delete or spend ask the user first.",
+    description: "Do ONE thing in the app in front: tap item n, type text into item n (a search bar that only opens its box when tapped is tapped first), scroll, go back, or press a key (enter searches or sends). Call screen_read first and again after the screen changes. Buttons that send, delete or spend ask the user first.",
     inputSchema: S({ action: str("tap | type | scroll | back | key"), n: { type: "number", description: "item number from screen_read (tap, type)" }, text: str("what to type"), dir: str("scroll: up | down | left | right"), key: str("key: enter | tab | escape") }, ["action"]),
     title(a) {
       const f = screenFacts(a).screen, where = f.appName ? ` in ${f.appName}` : "";
@@ -426,14 +502,18 @@ export const TOOLS = [
       if (a.action === "tap" || a.action === "type") {
         const node = last.nodes.find(x => x.n === Number(a.n));
         need(node, "I can't find that item on the screen any more.");
-        if (a.action === "type") { need(!node.secure, deviceSay("secure_field")); need(typeof a.text === "string" && a.text.length <= 2000, "What should I type?"); }
+        if (a.action === "type") {
+          need(!node.secure, deviceSay("secure_field")); need(typeof a.text === "string" && a.text.length <= 2000, "What should I type?");
+          // A bar that isn't a box yet (YouTube, Spotify, Blinkit search) is tapped first: never one that sends, deletes or pays.
+          need(node.editable || !screenRisk(node.text || node.hint || ""), "That's a button, not a box I can type in.");
+        }
       }
       if (a.action === "key") need(["enter", "tab", "escape"].includes(String(a.key).toLowerCase()), "I can press Enter, Tab or Escape.");
     },
     guard: a => screenFacts(a),
     async run(a) {
-      const { app } = rt.deviceHub.last;
-      await onDevice("screen_act", { action: a.action, n: a.n, text: a.text, dir: a.dir, key: a.key && String(a.key).toLowerCase() });
+      const { app, device } = rt.deviceHub.last;
+      await onDevice("screen_act", { action: a.action, n: a.n, text: a.text, dir: a.dir, key: a.key && String(a.key).toLowerCase() }, device ? { device } : {});
       rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
       return { say: "Done.", app };
     },
@@ -525,6 +605,7 @@ function describe(name, a, amount) {
   if (name === "send_email" || name === "draft_email") return `To ${mailTo(a.to)?.to || a.to}${a.subject ? ` · ${a.subject}` : ""}\n"${a.text}"`;
   if (name === "chase_unpaid") return rt.demo.business.overdue.map(o => `${o.customer} · ${inr(o.amount)} · ${o.days} days late`).join("\n");
   if (name === "draft_message") return `To ${a.to}: "${a.text}"`;
+  if (name === "send_message") return `To ${a.via === "instagram" ? (findContact(a.to)?.name || a.to) + " on Instagram" : (findContact(a.to)?.name || a.to) + " on WhatsApp"}: "${cut(a.text, 300)}"\nI'll open the chat, type it and tap Send.`;
   if (name === "screen_open") return "I'll bring this app to the front and work in it for you. A banner shows while I work, and you can stop me any time.";
   if (name === "screen_act") return a.action === "type" ? `I'll type: "${cut(a.text, 300)}"` : "One step on your screen. You can stop me any time from the banner.";
   if (name.includes("/")) return Object.entries(a).map(([k, v]) => `${k}: ${cut(typeof v === "string" ? v : JSON.stringify(v), 160)}`).join("\n").slice(0, 600) || "No details.";
@@ -537,7 +618,10 @@ export function stepToCall(step) {
   switch (step.kind) {
     case "order": return ["order_food", { item: a.item, from: a.from }];
     case "pay": return ["pay", { to: a.to, amount: a.amount, note: a.note }];
-    case "message": return ["draft_message", { to: a.to, text: a.text }];
+    case "message": return phoneApp("whatsapp") ? ["send_message", { to: a.to, text: a.text, via: "whatsapp" }] : ["draft_message", { to: a.to, text: a.text }];
+    case "media": return ["media", { action: a.action }];
+    case "volume": return ["volume", { dir: a.dir, level: a.level }];
+    case "add_to_cart": return ["add_to_cart", { item: a.item, from: a.from }];
     case "email": return ["send_email", { to: a.to, text: a.text }];
     case "draft_email": return ["draft_email", { to: a.to, text: a.text }];
     case "chase_unpaid": return ["chase_unpaid", {}];
