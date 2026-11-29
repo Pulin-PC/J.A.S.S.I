@@ -386,7 +386,7 @@ export const TOOLS = [
       const mine = localSummary(a.app);
       if (a.app && !Array.isArray(mine)) return { say: `${mine.name} is connected on this computer.`, ...mine, codeModeApi: declare({ [mine.app]: localSpaces()[mine.app] || [] }) };
       const names = [...all.map(s => s.name), ...localEntries().map(e => e.name + " (on this computer)")];
-      return { say: names.length ? `Connected: ${names.join(", ")}.` : "No extra apps are connected yet. The user can add them in Settings, under Apps.",
+      return { say: names.length ? `Connected: ${names.join(", ")}.` : "No apps are connected directly. Any other app on the user's device is worked on screen instead: screen_open it, then screen_read and screen_act. Only apps marked \"Connects directly\" in Settings, under Apps, can be connected; most apps (for example Arduino IDE) can't, so never tell the user to connect one.",
         apps: all.map(s => ({ id: s.id, name: s.name, tools: s.tools.map(t => `${s.id}/${t.name}`) })), local: mine,
         ...(mine.length ? { howLocal: "Apps on this computer are worked directly and fast. Call connections with app=<id> once for its tools (and dictionary), then do the job in one run_script using the typed API below.",
           codeModeApi: declare(localSpaces()) } : {}) };

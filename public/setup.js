@@ -112,6 +112,7 @@ export async function scanDevice() {
   return d.scan;
 }
 const connecting = new Set();   // local apps being connected right now
+let refreshed = false;           // this device's app list was looked at again since J.A.S.S.I opened
 // This device's own app list (each device keeps its own on the server).
 const myDeviceId = () => LS.get("jassi.device." + (ctx.getS()?.me?.email || "local")) || "";
 function myScan(S) {
@@ -122,6 +123,9 @@ export function deviceApps(el) {
   if (!native) { el.innerHTML = ""; return; }
   const S = ctx.getS(), scan = myScan(S), where = PLATFORM_NAME[native.platform] || "device";
   if (!scan) { el.innerHTML = `<h4 class="tiles-h">On this ${where}</h4><p class="ob-foot" id="dev-scan-msg">Looking at the apps on this ${where}…</p>`; scanDevice().then(sc => sc ? deviceApps(el) : ($("#dev-scan-msg").textContent = `I couldn't read the app list on this ${where}.`)); return; }
+  // A list saved by an older version of the app can be out of date (apps added, removed, or able to connect
+  // directly now): look again quietly once each time J.A.S.S.I opens, and redraw.
+  if (!refreshed) { refreshed = true; scanDevice().then(sc => { if (sc && el.isConnected) deviceApps(el); }).catch(() => {}); }
   const on = S.settings.screenApps || {}, builtIn = Object.fromEntries(S.apps.map(a => [a.id, a.name]));
   const rows = scan.apps.filter(a => a.tier !== "skip"), hidden = scan.apps.length - rows.length;
   const canScreen = native.platform !== "ios";
