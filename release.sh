@@ -55,6 +55,8 @@ ok "Tests pass"
 cd "$WORK/desktop/apps/desktop"
 node -e 'const f="tauri.conf.json",c=JSON.parse(require("fs").readFileSync(f));c.version=process.argv[1];require("fs").writeFileSync(f,JSON.stringify(c,null,2)+"\n")' "$VERSION"
 sed -i '' -E "s/^version = \"[0-9.]+\"/version = \"$VERSION\"/" Cargo.toml
+# Cargo.lock carries the same version for the app itself: keep the two in step.
+perl -0pi -e "s/(name = \"jassi-desktop\"\nversion = \")[0-9.]+/\${1}$VERSION/" Cargo.lock
 cd "$WORK/android/apps/android"
 CODE=$(( $(sed -nE 's/^ *versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts) + 1 ))
 sed -i '' -E "s/^( *versionCode = )[0-9]+/\1$CODE/; s/^( *versionName = )\"[^\"]*\"/\1\"$VERSION\"/" app/build.gradle.kts
