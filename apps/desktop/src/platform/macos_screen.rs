@@ -629,3 +629,286 @@ pub fn open_app(id: &str, cancel: &AtomicBool) -> Res<()> {
 pub fn click_at(x: i32, y: i32) -> Res<()> {
     click(CGPoint::new(x as f64, y as f64))
 }
+
+// ---------------------------------------------------------------- chat_send: a message to a chat by its name
+//
+// One step on the device, so it is fast (about half a second, most of it WhatsApp drawing): bring WhatsApp
+// Desktop forward, search the name, open the chat only when exactly one chat has that name (or, failing that,
+// exactly one starts with it), check the chat's own header says that name, put the approved words in the box,
+// press Return, and check the box emptied. Uses WhatsApp's own element ids, never positions on the screen.
+
+/// What `chat_send` found: the chat it used, whether it sent, or the names to choose from.
+pub struct ChatOut {
+    pub chat: String,
+    pub sent: bool,
+    pub options: Vec<String>,
+}
+
+const WHATSAPP_BUNDLES: [&str; 2] = ["net.whatsapp.WhatsApp", "desktop.WhatsApp"];
+
+/// Lower case, single spaces, without the invisible direction marks WhatsApp puts in its labels.
+fn plain(s: &str) -> String {
+    let kept: String = s.chars().filter(|c| !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn text_of(el: &Ax, name: &'static str) -> String {
+    string(&attr(el.0, name))
+}
+
+/// Depth-first search for elements with this AXIdentifier (a bounded walk: WhatsApp's window has a few hundred).
+fn by_id(el: &Ax, id: &str, all: bool, out: &mut Vec<Ax>, budget: &mut usize, depth: usize) {
+    by_id_in(el, id, all, out, budget, depth, false)
+}
+/// `last_first`: look in the last children first (the chat side of WhatsApp's window, right of the chat list).
+fn by_id_in(el: &Ax, id: &str, all: bool, out: &mut Vec<Ax>, budget: &mut usize, depth: usize, last_first: bool) {
+    if *budget == 0 || depth > 30 || (!all && !out.is_empty()) {
+        return;
+    }
+    *budget -= 1;
+    if plain(&text_of(el, "AXIdentifier")) == plain(id) {
+        out.push(el.clone());
+        if !all {
+            return;
+        }
+    }
+    let mut kids = children(&attr(el.0, "AXChildren"));
+    if last_first {
+        kids.reverse();
+    }
+    for c in kids {
+        by_id_in(&c, id, all, out, budget, depth + 1, last_first);
+    }
+}
+fn first(el: &Ax, id: &str) -> Option<Ax> {
+    let mut out = Vec::new();
+    by_id(el, id, false, &mut out, &mut 3000, 0);
+    out.pop()
+}
+/// The chat side: its header and its message box.
+fn chat_part(el: &Ax, id: &str) -> Option<Ax> {
+    let mut out = Vec::new();
+    by_id_in(el, id, false, &mut out, &mut 3000, 0, true);
+    out.pop()
+}
+fn every(el: &Ax, id: &str) -> Vec<Ax> {
+    let mut out = Vec::new();
+    by_id(el, id, true, &mut out, &mut 3000, 0);
+    out
+}
+
+fn set_text(el: &Ax, text: &str) -> bool {
+    let key = CFString::from_static_string("AXValue");
+    let val = CFString::new(text);
+    unsafe { AXUIElementSetAttributeValue(el.0, key.as_concrete_TypeRef(), val.as_CFTypeRef()) == kAXErrorSuccess }
+}
+
+/// Poll every few milliseconds until `f` gives an answer, `ms` runs out, or the user stops it.
+fn until<T>(ms: u64, cancel: &AtomicBool, mut f: impl FnMut() -> Option<T>) -> Res<Option<T>> {
+    let end = Instant::now() + Duration::from_millis(ms);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("stopped");
+        }
+        if let Some(v) = f() {
+            return Ok(Some(v));
+        }
+        if Instant::now() >= end {
+            return Ok(None);
+        }
+        sleep(Duration::from_millis(8));
+    }
+}
+
+fn header(win: &Ax) -> String {
+    chat_part(win, "NavigationBar_HeaderViewButton").map(|h| plain(&text_of(&h, "AXDescription"))).unwrap_or_default()
+}
+
+/// The element `up` levels above this one (a smaller place to look again than the whole window).
+fn above(el: &Ax, up: usize) -> Option<Ax> {
+    let mut at = el.clone();
+    for _ in 0..up {
+        at = attr_el(at.0, "AXParent")?;
+    }
+    Some(at)
+}
+
+pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBool) -> Res<ChatOut> {
+    let t0 = Instant::now();
+    let lap = |what: &str| if cfg!(test) { eprintln!("  {what}: {} ms", t0.elapsed().as_millis()) };
+    if app != "whatsapp" {
+        return Err("unsupported");
+    }
+    let want = plain(to);
+    if want.is_empty() || text.trim().is_empty() {
+        return Err("bad_args");
+    }
+    // WhatsApp forward (launched if it isn't running).
+    let in_front = |b: &str| front_app().is_some_and(|f| f.app.id == b.to_lowercase());
+    let bundle = match WHATSAPP_BUNDLES.iter().find(|b| in_front(b)) {
+        Some(b) => b,
+        None => {
+            let opened: Vec<&&str> = WHATSAPP_BUNDLES.iter().filter(|b| open_app(b, cancel).is_ok()).collect();
+            *opened.into_iter().find(|b| in_front(b)).ok_or("not_opened")?
+        }
+    };
+    let pid = front_app().filter(|f| f.app.id == bundle.to_lowercase()).ok_or("not_opened")?.pid as i32;
+    let app_el = Ax(unsafe { AXUIElementCreateApplication(pid) });
+    lap("forward");
+    let win = until(3000, cancel, || attr_el(app_el.0, "AXFocusedWindow").or_else(|| attr_el(app_el.0, "AXMainWindow")))?.ok_or("not_opened")?;
+
+    lap("window");
+    // Already in that chat: no search at all.
+    let mut chat = header(&win);
+    if chat != want {
+        // Edit ▸ Search (its menu item has the id "search"): the search box gets the keyboard. Replace what's in it.
+        let menu = attr_el(app_el.0, "AXMenuBar").ok_or("failed")?;
+        let file = first(&menu, "com.apple.menu.file").unwrap_or(menu);
+        let item = first(&file, "search").ok_or("unsupported")?;
+        if !perform(&item, "AXPress") {
+            return Err("failed");
+        }
+        until(1500, cancel, || attr_el(app_el.0, "AXFocusedUIElement").filter(|f| plain(&text_of(f, "AXIdentifier")) == plain("TokenizedSearchBar_TextView")))?.ok_or("no_field")?;
+        press_code(0, Mods { cmd: true, ..Default::default() })?; // select all: what was searched before goes
+        lap("typed");
+        type_text(to.trim(), cancel)?;
+
+        // The results for the whole name: read until two reads in a row agree.
+        // The results for the whole name: read until two reads 40 ms apart agree (WhatsApp redraws as it searches).
+        // After the first read, only the list that holds the rows is read again, not the whole window.
+        let typed = Instant::now();
+        let mut last: Option<Vec<String>> = None;
+        let mut list: Option<Ax> = None;
+        let names = until(2500, cancel, || {
+            let rows = match &list { Some(l) => every(l, "ChatListSearchView_ChatResult"), None => every(&win, "ChatListSearchView_ChatResult") };
+            if list.is_none() {
+                list = rows.first().and_then(|r| above(r, 3));
+            }
+            let now: Vec<String> = rows.iter().map(|r| text_of(r, "AXDescription")).collect();
+            let same = last.as_ref() == Some(&now) && typed.elapsed() >= Duration::from_millis(120);
+            last = Some(now.clone());
+            if same { Some(now) } else { sleep(Duration::from_millis(40)); None }
+        })?
+        .unwrap_or_default();
+        lap("results");
+        let exact: Vec<&String> = names.iter().filter(|n| plain(n) == want).collect();
+        let starts: Vec<&String> = names.iter().filter(|n| plain(n).starts_with(&(want.clone() + " "))).collect();
+        let pick = match (exact.len(), starts.len()) {
+            (1, _) => exact[0].clone(),
+            (0, 1) => starts[0].clone(),
+            (0, 0) => {
+                press_code(53, Mods::default())?; // Escape: leave the search as it was
+                return Err("no_chat");
+            }
+            _ => {
+                press_code(53, Mods::default())?;
+                let mut options: Vec<String> = if exact.len() > 1 { exact } else { starts }.into_iter().map(|n| n.trim().to_string()).collect();
+                options.dedup();
+                return Ok(ChatOut { chat: String::new(), sent: false, options });
+            }
+        };
+        let rows = match &list { Some(l) => every(l, "ChatListSearchView_ChatResult"), None => every(&win, "ChatListSearchView_ChatResult") };
+        let row = rows.into_iter().find(|r| text_of(r, "AXDescription") == pick).ok_or("stale")?;
+        // Where the chat's name shows (its navigation bar): looked at again after the tap instead of the whole window.
+        let bar = first(&win, "NavigationBar_HeaderViewButton").and_then(|h| above(&h, 2));
+        if !perform(&row, "AXPress") {
+            return Err("not_clickable");
+        }
+        let target = plain(&pick);
+        chat = until(2500, cancel, || Some(bar.as_ref().map(header).filter(|h| !h.is_empty()).unwrap_or_else(|| header(&win))).filter(|h| *h == target))?.ok_or("stale")?;
+    }
+
+    lap("chat open");
+    // The chat with that exact name is open. The box must be empty (never wipe a draft) or already hold these words.
+    let boxed = until(1500, cancel, || chat_part(&win, "ChatBar_ComposerTextView"))?.ok_or("no_field")?;
+    let had = text_of(&boxed, "AXValue");
+    if !had.trim().is_empty() && plain(&had) != plain(text) {
+        return Err("draft");
+    }
+    focus(&boxed);
+    if plain(&had) != plain(text) && !(set_text(&boxed, text) && plain(&text_of(&boxed, "AXValue")) == plain(text)) {
+        type_text(text, cancel)?;
+    }
+    if plain(&text_of(&boxed, "AXValue")) != plain(text) {
+        return Err("not_editable");
+    }
+    let name = chat_part(&win, "NavigationBar_HeaderViewButton").map(|h| text_of(&h, "AXDescription").replace(|c: char| matches!(c, '\u{200b}'..='\u{200f}'), "").trim().to_string()).unwrap_or(chat);
+    lap("text in box");
+    if !send {
+        return Ok(ChatOut { chat: name, sent: false, options: Vec::new() });
+    }
+    // Still that chat, still those words: Return sends. Then the box empties.
+    if header(&win) != plain(&name) || plain(&text_of(&boxed, "AXValue")) != plain(text) {
+        return Err("stale");
+    }
+    press_code(KEY_RETURN, Mods::default())?;
+    let sent = until(2000, cancel, || Some(()).filter(|_| text_of(&boxed, "AXValue").trim().is_empty()))?.is_some();
+    Ok(ChatOut { chat: name, sent, options: Vec::new() })
+}
+
+#[cfg(test)]
+mod chat_tests {
+    // Needs WhatsApp Desktop and Accessibility for the terminal. Fills the box of the chat named in JASSI_CHAT and
+    // does NOT press Return:  JASSI_CHAT="@you" cargo test chat_send_dry -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn chat_send_dry() {
+        let to = std::env::var("JASSI_CHAT").expect("JASSI_CHAT");
+        let t0 = std::time::Instant::now();
+        let out = super::chat_send("whatsapp", &to, "J.A.S.S.I test (not sent)", false, &std::sync::atomic::AtomicBool::new(false));
+        match out {
+            Ok(o) => println!("chat={:?} sent={} options={:?} in {} ms", o.chat, o.sent, o.options, t0.elapsed().as_millis()),
+            Err(e) => println!("error {e} in {} ms", t0.elapsed().as_millis()),
+        }
+    }
+}
+
+/// "No" after `chat_send` got the chat ready: take the words back out of the box, only if the same chat is open and
+/// the box still holds exactly them (anything the user typed since is theirs, and stays).
+pub fn chat_clear(app: &str, to: &str, text: &str) -> Res<bool> {
+    if app != "whatsapp" {
+        return Err("unsupported");
+    }
+    let Some(front) = WHATSAPP_BUNDLES.iter().find_map(|b| running_pid(b)) else { return Ok(false) };
+    let app_el = Ax(unsafe { AXUIElementCreateApplication(front) });
+    let Some(win) = attr_el(app_el.0, "AXFocusedWindow").or_else(|| attr_el(app_el.0, "AXMainWindow")) else { return Ok(false) };
+    let open = header(&win);
+    if open != plain(to) && !open.starts_with(&(plain(to) + " ")) {
+        return Ok(false);
+    }
+    let Some(boxed) = chat_part(&win, "ChatBar_ComposerTextView") else { return Ok(false) };
+    if plain(&text_of(&boxed, "AXValue")) != plain(text) {
+        return Ok(false);
+    }
+    Ok(set_text(&boxed, ""))
+}
+
+fn running_pid(bundle: &str) -> Option<i32> {
+    autoreleasepool(|_| {
+        let id = objc2_foundation::NSString::from_str(bundle);
+        #[allow(unused_unsafe)]
+        let apps = unsafe { NSRunningApplication::runningApplicationsWithBundleIdentifier(&id) };
+        #[allow(unused_unsafe)]
+        apps.firstObject().map(|a| unsafe { a.processIdentifier() })
+    })
+}
+
+#[cfg(test)]
+mod chat_send_real {
+    // SENDS a real message. Only with JASSI_SEND_TO set:  JASSI_SEND_TO="@you" cargo test chat_send_real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn chat_send_real() {
+        let to = std::env::var("JASSI_SEND_TO").expect("JASSI_SEND_TO");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let t0 = std::time::Instant::now();
+        let ready = super::chat_send("whatsapp", &to, "J.A.S.S.I test ✓", false, &cancel);
+        println!("ready: {:?} in {} ms", ready.as_ref().map(|o| o.chat.clone()), t0.elapsed().as_millis());
+        let t1 = std::time::Instant::now();
+        let out = super::chat_send("whatsapp", &to, "J.A.S.S.I test ✓", true, &cancel);
+        match out {
+            Ok(o) => println!("send: chat={:?} sent={} in {} ms after the yes", o.chat, o.sent, t1.elapsed().as_millis()),
+            Err(e) => println!("send error {e} in {} ms", t1.elapsed().as_millis()),
+        }
+    }
+}

@@ -103,7 +103,7 @@ pub fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
         return out.map_err(String::from);
     }
     // "dev_wait" exists in dev builds only: an op that never finishes, to show the 15 second limit.
-    if !(matches!(op, "screen_read" | "screen_act" | "open_app" | "screenshot") || (config::DEV && op == "dev_wait")) {
+    if !(matches!(op, "screen_read" | "screen_act" | "open_app" | "screenshot" | "chat_send" | "chat_clear") || (config::DEV && op == "dev_wait")) {
         return Err("unknown_op".into());
     }
     let shell = app.state::<Shell>();
@@ -231,6 +231,25 @@ fn exec(op: &str, args: &Value, policy: &Policy, cancel: &AtomicBool) -> Result<
             }
             platform::open_app(&id, cancel)?;
             Ok(json!({ "done": true }))
+        }
+        // A message to a chat by its name, in one step (platform::chat_send). The server sends it only after the user's yes.
+        "chat_send" => {
+            let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let (app, to, text) = (s("app").to_lowercase(), s("to"), s("text"));
+            if app != "whatsapp" || to.trim().is_empty() || to.chars().count() > 80 || text.trim().is_empty() || text.chars().count() > 2000 {
+                return Err("bad_args");
+            }
+            if policy.is_blocked(&app) {
+                return Err("blocked_app");
+            }
+            let send = args.get("send").and_then(|v| v.as_bool()).unwrap_or(true);
+            let out = platform::chat_send(&app, &to, &text, send, cancel)?;
+            Ok(json!({ "chat": out.chat, "sent": out.sent, "options": out.options }))
+        }
+        "chat_clear" => {
+            let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let cleared = platform::chat_clear(&s("app").to_lowercase(), &s("to"), &s("text"))?;
+            Ok(json!({ "cleared": cleared }))
         }
         "dev_wait" => {
             while !cancel.load(Ordering::Relaxed) {

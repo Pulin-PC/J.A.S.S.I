@@ -599,3 +599,20 @@ pub fn open_app(id: &str, cancel: &AtomicBool) -> Res<()> {
 pub fn click_at(x: i32, y: i32) -> Res<()> {
     click((x, y))
 }
+
+// ---------------------------------------------------------------- chat_send
+/// What `chat_send` found (see the Mac version). WhatsApp for Windows has no stable element ids to trust yet, so
+/// the server works it with screen_read / screen_act instead: answering "unsupported" tells it to.
+pub struct ChatOut {
+    pub chat: String,
+    pub sent: bool,
+    pub options: Vec<String>,
+}
+
+pub fn chat_send(_app: &str, _to: &str, _text: &str, _send: bool, _cancel: &AtomicBool) -> Res<ChatOut> {
+    Err("unsupported")
+}
+
+pub fn chat_clear(_app: &str, _to: &str, _text: &str) -> Res<bool> {
+    Err("unsupported")
+}
