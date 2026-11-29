@@ -10,6 +10,7 @@ import { pairDevice, unpairDevice, deviceFor, listDevices, nextOp, deviceResult,
 import { classifyAll } from "./catalog.js";
 import { connectStart, connectFinish, disconnect, connectionsView } from "./mcpclient.js";
 import { connectLocal, disconnectLocal, localView } from "./local.js";
+import { tellAboutRelease } from "./release.js";
 
 const J = (status, obj) => ({ status, type: "application/json", body: JSON.stringify(obj) });
 const parse = t => { try { return JSON.parse(t || "{}") || {}; } catch { return {}; } };
@@ -51,6 +52,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
     const dev = await deviceFor(bearer(headers));
     if (!dev) return J(401, { ok: false });
     if (path.endsWith("/result")) return method === "POST" ? J(200, { ok: deviceResult(dev, parse(bodyText)) }) : J(405, { ok: false });
+    await tellAboutRelease(dev);   // a new J.A.S.S.I version: this app hears about it once (server/release.js)
     const op = await nextOp(dev, Math.max(0, Math.min(25, Number(query?.get?.("wait")) || 0)) * 1000);
     return op ? J(200, op) : { status: 204, type: "text/plain", body: "" };
   }

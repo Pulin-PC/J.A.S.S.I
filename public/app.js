@@ -924,6 +924,25 @@ let isReady = false, heldAsk = "";
 onNative("ask", d => { const t = String(d.text || "").trim(); if (!t) return; if (isReady) runText(t, false); else heldAsk = t; });   // Siri, Shortcuts, a hotkey
 onNative("stopped", () => { setMode("idle"); toast("Stopped", "I stopped working on your screen."); });
 
+// ---- updates (Mac, Windows, Android apps): the app checks GitHub when it opens, every few hours, and when the
+// server hears about a release. "J.A.S.S.I x.y is ready" → Update: the app checks the download is genuine first.
+let updateToast = null;
+function offerUpdate(d) {
+  if (!native?.updateInstall || !d?.version) return;
+  updateToast?.remove();
+  updateToast = toast(`J.A.S.S.I ${d.version} is ready`, " " + (String(d.notes || "").slice(0, 200) || "A newer version is out.") + " Your settings stay as they are.", "", { label: "Update", fn: async () => {
+    toast("Updating", "Getting the new version…");
+    const r = await native.updateInstall().catch(() => null);
+    if (r && r.ok === false && r.error !== "busy") toast("Update didn't work", r.error === "signature" ? "The download didn't pass the safety check, so nothing was changed." : "Nothing was changed. Please try again later.");
+  } });
+}
+onNative("update", d => {
+  if (d.state === "available") offerUpdate(d);
+  else if (d.state === "installing") toast("Installing the update", "J.A.S.S.I opens again in a moment.");
+  else if (d.state === "failed") toast("Update didn't work", d.error === "signature" ? "The download didn't pass the safety check, so nothing was changed." : "Nothing was changed. Please try again later.");
+});
+if (native?.updateCheck) setTimeout(() => native.updateCheck().then(r => { if (r?.available) offerUpdate(r); }).catch(() => {}), 3000);
+
 function ready() {
   isReady = true;
   ensurePaired();
