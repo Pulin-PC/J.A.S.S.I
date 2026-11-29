@@ -12,8 +12,10 @@ import { screenRisk, looksLikeInjection } from "./guard.js";
 
 const friendly = msg => Object.assign(new Error(msg), { friendly: true });
 const need = (cond, msg) => { if (!cond) throw friendly(msg); };
-const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
-const norm = s => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+// Apps hide direction and zero-width marks in their labels (WhatsApp on a Mac says "\u200eSend"): they never count.
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const cut = (s, n) => String(s ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim().slice(0, n);
+const norm = s => String(s ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim().toLowerCase();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // Android package names of the apps these flows know, best first.
@@ -95,7 +97,7 @@ export async function readScreen(target = {}) {
 // Look until `pick` finds something in `app` (the screen may still be loading). Null when it never does.
 async function lookFor(app, pick, tries = 6) {
   for (let i = 0; i < tries; i++) {
-    if (i) await sleep(700);
+    if (i) await sleep(i < 3 ? 200 : 500);   // a read takes ~0.25 s: look again soon, then back off
     const s = await readScreen(app.target);
     if (s.app.id !== app.id) continue;   // the app hasn't come to the front yet (or something covered it)
     const hit = pick(s.nodes, s);
@@ -151,7 +153,7 @@ export async function sendMessage({ via, to, text, phoneNo, handle, app: opened 
     need(handle, `I need ${to}'s Instagram username. Say it like "@riya.sharma".`);
     await openIn(app, `https://ig.me/m/${encodeURIComponent(handle)}`);
   }
-  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via === "instagram")), via === "sms" ? 4 : 6);
+  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via === "instagram")), via === "sms" ? 5 : 9);
   if (!s && via === "sms" && phoneNo) return sendSmsUnseen(app, to, text, phoneNo);
   need(s, via === "whatsapp" ? `WhatsApp didn't open the chat with ${to}. Is that number on WhatsApp?` : `${app.name} didn't open the chat with ${to}.`);
   if (!sameText(s.hit.text, text)) {
@@ -161,8 +163,13 @@ export async function sendMessage({ via, to, text, phoneNo, handle, app: opened 
   }
   const box = s.hit;
   const send = s.nodes.find(isSend);
-  need(send, `I typed the message to ${to} in ${app.name}, but I can't find the Send button. Please tap Send.`);
-  await step(app, { action: "tap", n: send.n }, label(send));
+  if (send) await step(app, { action: "tap", n: send.n }, label(send));
+  else {
+    // No Send button to see (WhatsApp on a computer shows it only sometimes): Enter in the chat box sends there.
+    need(app.desktop, `I typed the message to ${to} in ${app.name}, but I can't find the Send button. Please tap Send.`);
+    if (!box.focused) await step(app, { action: "tap", n: box.n });
+    await step(app, { action: "key", key: "enter" }, "send");
+  }
   // Check it went: the box is empty again (or doesn't hold the text any more).
   const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure); return b && !sameText(b.text, text) ? b : null; }, 4);
   if (!after) return { say: `I tapped Send to ${to} in ${app.name}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };

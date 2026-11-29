@@ -124,6 +124,10 @@ class Utterance {
   onText(text, ended) {
     if (this.ended) return;
     this.text = text;
+    // "yes" / "no, cancel" while J.A.S.S.I waits for your OK: the answer, never a new command ("send it" isn't a message).
+    // Right after "What should I say to Aditi?", everything you say is the message.
+    if (askText && isCommand(text)) askText = null;
+    if (okWord(text) !== null || wantsText(text)) { renderHeard(text, [], new Set()); if (ended) this.finish(); return; }
     const steps = parser.parse(text);
     this.steps = steps;
     const now = performance.now();
@@ -163,13 +167,18 @@ class Utterance {
     for (const f of this.firedAt) if (f.early && tEnd - f.t > 80) { stats.early++; markEarly(f.i, this, tEnd - f.t); }
     updateStats();
     const rest = this.steps.map((s, i) => [s, i]).filter(([, i]) => !this.fired.has(i));
+    // yes / no for an open approval (never for fingerprint ones)
+    const ok = okWord(this.text);
+    if (ok !== null) return answerOk(ok);
+    if (wantsText(this.text)) {
+      const { to } = askText; askText = null;
+      if (/^(?:no|nope|cancel|never ?mind|forget it|stop|leave it)[\s.!]*$/i.test(this.text.trim())) { reply("Okay, I didn't send anything."); speak("Okay."); return; }
+      const st = { kind: "message", args: { to, text: this.text.trim() }, clause: `message ${to}: ${this.text.trim()}` };
+      this.fired.set(0, st);
+      return runStep(st, { early: false, u: this, t: performance.now() });
+    }
     if (!rest.length) return;
     if (rest.some(([s]) => s.kind === "stop")) { hush(); native?.stop(); setMode("idle"); reply("Okay."); return; }
-    // yes / no for an open approval (never for fingerprint ones)
-    if (pendingOk && pendingOk.level === "confirm" && this.steps.length === 1) {
-      if (/^(yes|yeah|yep|sure|do it|send it|go ahead|confirm|ok|okay)\b/i.test(this.text)) return answerOk(true);
-      if (/^(no|nope|cancel|don't|stop)\b/i.test(this.text)) return answerOk(false);
-    }
     const thinking = rest.filter(([s]) => ["unknown", "ask"].includes(s.kind));
     // Any part I'm not sure of: the brain (a real agent) takes the whole rest of the sentence, in order, with what's
     // already done, instead of me guessing at the clear parts and leaving holes.
@@ -189,6 +198,21 @@ class Utterance {
   }
 }
 let cur = null;
+// "Message Aditi" with no words: J.A.S.S.I asks what to say, and your next sentence (within 20 s) is the message.
+let askText = null;
+const wantsText = text => !!askText && Date.now() - askText.at < 20000 && !pendingOk && !(text && isCommand(text));
+// …unless the answer is plainly a new command for J.A.S.S.I ("send Riya a message", "open YouTube"): that cancels the question.
+const COMMAND = /^(?:(?:hey |ok |okay )?jassi[\s,]+)?(?:send|message|whatsapp|open|launch|play)\b/i;
+const isCommand = text => COMMAND.test(text.trim()) && parser.parse(text).some(s => s.kind !== "unknown");
+// While a "Needs your OK" is open: true for a short yes, false for a short no, null for anything else.
+const YES = /^(?:(?:jassi|ok(?:ay)?|yes|yeah|yep|yup|ya|haan?|han|ji|sure|please|correct|right|confirm(?:ed)?|absolutely|of course|go ahead|go on|go|do it|send it|send|send that|yes send it|yes please|sounds good|perfect|fine|alright|all right)[\s,.!]*)+$/i;
+const NO = /^(?:(?:no|nope|nah|nahi|na|cancel|don'?t|do not|stop|wait|hold on|never ?mind|not now|leave it|don'?t send( it)?)[\s,.!]*)+$/i;
+function okWord(text) {
+  if (!pendingOk || pendingOk.level !== "confirm") return null;
+  const t = String(text || "").trim();
+  if (!t || t.split(/\s+/).length > 6) return null;
+  return NO.test(t) ? false : YES.test(t) ? true : null;
+}
 function markEarly(i, u, ms) {
   const el = document.querySelector(`.act[data-u="${u.t0}"][data-i="${i}"]`);
   if (!el) return;
@@ -202,6 +226,12 @@ function markEarly(i, u, ms) {
 const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", timer: "Timer", reminder: "Reminder", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", media: "Music", volume: "Volume", add_to_cart: "Cart", device: "Device", call: "Call", sms: "Text", notifications: "Messages", protocol: "Protocol", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
 
 async function runStep(st, { early, u, t }) {
+  if (st.kind === "message" && !String(st.args?.text || "").trim() && st.args?.to) {
+    askText = { to: st.args.to, at: Date.now() };
+    const q = `What should I say to ${st.args.to}?`;
+    reply(q); speak(q);
+    return;
+  }
   setMode("thinking");
   const card = actCard({ id: "local_" + Math.random(), title: (KIND_LABEL[st.kind] || st.kind) + " · " + (st.clause || ""), running: true, dataU: u?.t0, dataI: u ? [...u.fired.keys()].pop() : "" });
   const r = await post("/api/step", { step: st, early });
@@ -358,7 +388,7 @@ function onAction(e) {
 // ================================================================ approvals
 let pendingOk = null;
 function showOk(a) {
-  pendingOk = a;
+  pendingOk = { ...a, endsAt: Date.now() + a.timeoutMs - 1000 };   // this device's clock: the server's may differ
   $("#ok").hidden = false;
   document.body.classList.add(a.level === "fingerprint" ? "danger" : "alert");
   $("#ok-tag").textContent = a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK";
@@ -378,6 +408,7 @@ function showOk(a) {
   if (a.level === "fingerprint") fingerprint.open();
 }
 function hideOk() {
+  if (pendingOk && (ear.mode === "follow" || ear.mode === "req")) ear.pause();   // the long "waiting for your yes" window closes with it
   pendingOk = null; $("#ok").hidden = true; clearInterval(showOk.t);
   document.body.classList.remove("alert", "danger");
 }
@@ -689,11 +720,13 @@ const ear = createEar({
 function talkDone(delay = 250) {
   clearTimeout(talkDone.t);
   talkDone.t = setTimeout(() => {
-    if (ear.mode !== "paused") return;
-    const busy = (window.speechSynthesis?.speaking) || document.body.classList.contains("thinking") || document.body.classList.contains("speaking");
+    if (ear.mode !== "paused" && !(pendingOk && ear.mode === "wake")) return;
+    // While J.A.S.S.I waits for your OK the action is "thinking" on purpose: that mustn't keep the mic shut.
+    const busy = (window.speechSynthesis?.speaking) || (!pendingOk && document.body.classList.contains("thinking")) || document.body.classList.contains("speaking");
     if (busy && (talkDone.wait = (talkDone.wait || 0) + 1) < 12) return talkDone(delay > 1000 ? 10000 : 1000);
     talkDone.wait = 0;
-    ear.follow();
+    // A question waits on you ("Should I go ahead?"): keep listening for the answer until it times out.
+    ear.follow(pendingOk ? pendingOk.endsAt - Date.now() : wantsText() ? 15000 : 0);
   }, delay);
 }
 function startHandsFree() {

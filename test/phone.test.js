@@ -174,3 +174,30 @@ test("on a Mac or Windows PC: WhatsApp Desktop sends the same way, and music con
     assert.equal((await call("media", { action: "next" }, { origin: "you" })).say, "Next one.");
   } finally { on = false; }
 });
+
+test("WhatsApp on a Mac: labels with hidden direction marks still match, and with no Send button Enter sends", async () => {
+  fresh();
+  const { deviceId, token } = await pairDevice({ platform: "macos" });
+  const dev = await deviceFor(token);
+  saveScan(deviceId, { at: Date.now(), platform: "macos", apps: classifyAll([{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }], "macos") });
+  for (const withButton of [true, false]) {
+    let sent = false; const ops = []; let on = true;
+    (async () => { while (on) { const op = await nextOp(dev, 100); if (!op) continue; ops.push(op);
+      const nodes = [{ n: 0, role: "field", text: sent ? "" : "‎On my way", hint: "‎Compose message", editable: true, focused: true }];
+      if (withButton) nodes.push({ n: 1, role: "button", text: "‎Send", clickable: true });
+      const r = op.op === "open_url" ? { ok: true, data: { app: "whatsapp", how: "link" } }
+        : op.op === "screen_read" ? read("net.whatsapp.whatsapp", "WhatsApp", nodes) : { ok: true, data: { done: true } };
+      if (op.op === "screen_act" && (op.args.n === 1 || op.args.key === "enter")) sent = true;
+      deviceResult(dev, { id: op.id, ...r }); } })();
+    autoAnswer(true);
+    try {
+      const r = await call("send_message", { to: "Riya", text: "On my way" }, { origin: "you" });
+      assert.equal(r.ok, true, r.say); assert.equal(r.sent, true);
+      const acts = ops.filter(o => o.op === "screen_act").map(o => o.args);
+      if (withButton) assert.deepEqual(acts.map(a => a.n), [1]);
+      else assert.deepEqual(acts.map(a => a.action + ":" + (a.key || "")), ["key:enter"]);   // no typing again, no tap on a missing button
+      assert.ok(acts.every(a => a.action !== "type"));
+    } finally { on = false; }
+    await new Promise(r => setTimeout(r, 150));
+  }
+});

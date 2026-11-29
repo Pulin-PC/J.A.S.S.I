@@ -190,7 +190,7 @@ export class Parser {
       return S("order", { item: stripText(m[1]).replace(/^(my|the|a|an|some)\s+/i, ""), from: (m[2] || "swiggy").toLowerCase() }, { free: true });
 
     // ---- messages
-    if ((m = c.match(/^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg)\s+to|whatsapp|message|text|msg|tell|send)\s+(.+)$/i))
+    if ((m = c.match(/^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp)\s+to|whatsapp|message|text|msg|tell|send|ping|drop|shoot)\s+(.+)$/i))
       && !/^(send|tell)\s+(an?\s+)?(e-?mail|mail|sms|text message)\b/i.test(lc) && !/^send\s+(payment\s+)?reminders?\b/i.test(lc))
       return this._message(m[1], c);
     // "draft ..." never sends: it leaves the email in Drafts for you to read over
@@ -303,7 +303,7 @@ export class Parser {
     const lr = r.toLowerCase();
     let name = null, text = "", known = false;
     for (const [n, canon] of this.contacts) {
-      if (lr === n || lr.startsWith(n + " ") || lr.startsWith(n + ",")) { name = canon; known = true; text = r.slice(n.length); break; }
+      if (lr === n || lr.startsWith(n + " ") || lr.startsWith(n + ",") || lr.startsWith(n + ":")) { name = canon; known = true; text = r.slice(n.length); break; }
     }
     // "<text> to <contact>": send "hi" to mom, send a message saying hi to Riya on WhatsApp
     if (!name) for (const [n, canon] of this.contacts) {
@@ -320,6 +320,8 @@ export class Parser {
       return [new Step("unknown", { text: c }, { clause: c, free: true })];
     // "msg aditi sinha": one leftover word with no "saying" is most likely a surname, not a message. A contact saved
     // as just "Aditi" may not be that person, so the brain checks instead of guessing.
+    // "send Aditi a message saying hi", "drop Aditi a WhatsApp that…": the words "a message" are never the message.
+    text = text.replace(/^\s*(?:an?\s+)?(?:quick\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp|note|line)\b(?=\s*(?:$|[,:]|saying\b|that\b|to say\b|and say\b|on\s+whatsapp\b))/i, "");
     const said = /^\s*(?:on\s+whatsapp)?\s*(?:[,:]|saying|that says|that|to say|and say)\s*/i.test(text);
     const one = stripText(text).toLowerCase();
     if (!said && /^[a-z]+$/.test(one) && !ONE_WORD_MSG.has(one)) return [new Step("unknown", { text: c }, { clause: c, free: true })];
