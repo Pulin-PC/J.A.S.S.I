@@ -40,17 +40,17 @@
     </div>
   </div>
   <div class="pills">
-    <span class="pill on" id="pill-guard"><b></b>Safety guard on</span>
-    <span class="pill" id="pill-brain"><b></b>Brain</span>
-    <span class="pill on" id="pill-mcp"><b></b>MCP ready</span>
-    <span class="pill" id="pill-live"><b></b>Live</span>
+    <span class="pill on" id="pill-guard" title="Money and messages to other people always ask you first. Bank and UPI apps stay locked."><b></b>Safety guard on</span>
+    <span class="pill" id="pill-brain" title="The AI that handles open questions and new tasks"><b></b>AI brain</span>
+    <span class="pill on" id="pill-mcp" title="Other AI apps (like Claude) can use J.A.S.S.I's tools, with the same safety guard. Link in Settings, AI apps."><b></b>AI apps ready</span>
+    <span class="pill" id="pill-live" title="Updates show up here the moment they happen"><b></b>Connecting…</span>
   </div>
   <div class="top-right">
-    <button class="ghost" id="btn-brief" title="Today's business brief">Brief</button>
+    <button class="ghost" id="btn-brief" title="Your business today: sales, cash, payments due and 3 next steps">Today</button>
     <button class="ghost icon" id="btn-settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.7 7.7 0 0 0-1.7-1l-.4-2.7h-4l-.4 2.7a7.7 7.7 0 0 0-1.7 1l-2.5-1-2 3.5L4.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.7 7.7 0 0 0 1.7 1l.4 2.7h4l.4-2.7a7.7 7.7 0 0 0 1.7-1l2.5 1 2-3.5zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></button>
     <button class="avatar" id="btn-me" title="Your account" aria-label="Your account"></button>
-    <button class="ghost icon" id="btn-voice" title="Talk back: on" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" fill="currentColor"/></svg></button>
-    <div class="clock"><div id="clock-time">--:--</div><div id="clock-date">---</div></div>
+    <button class="ghost icon" id="btn-voice" title="Talk back: on" aria-label="Read replies out loud" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" fill="currentColor"/></svg></button>
+    <div class="clock" aria-hidden="true"><div id="clock-time">--:--</div><div id="clock-date">---</div></div>
   </div>
 </header>
 
@@ -131,10 +131,10 @@
       <div class="heard" id="heard"><span class="hint">Tap the core or press <kbd>Space</kbd> and talk. Or type below.</span></div>
       <div class="reply" id="reply"></div>
       <form class="cmd" id="cmd" autocomplete="off">
-        <button type="button" class="mic" id="mic" title="Talk (Space)"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z" fill="currentColor"/></svg></button>
-        <input id="cmd-in" placeholder="Tell me what to do…" aria-label="Command">
-        <label class="sim" title="Types your words one by one, like speech, so you can watch steps run mid-sentence"><input type="checkbox" id="sim" checked><span>Like voice</span></label>
-        <button class="go" type="submit">Go</button>
+        <button type="button" class="mic" id="mic" title="Talk (or press Space)" aria-label="Talk"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z" fill="currentColor"/></svg></button>
+        <input id="cmd-in" placeholder="Tell me what to do…" aria-label="Tell me what to do">
+        <label class="sim" title="Sends your typed words one by one, like speech, so safe steps start before you finish"><input type="checkbox" id="sim" checked><span>Act as I type</span></label>
+        <button class="go" type="submit" title="Do it (Enter)">Go</button>
       </form>
     </div>
     <div class="stats">

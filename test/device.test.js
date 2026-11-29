@@ -101,13 +101,15 @@ test("api: device routes need the device token; the scan sorts apps and keeps lo
   const scan = JSON.parse((await api("POST", "/api/device/apps", JSON.stringify({ platform: "android", apps: [{ id: "com.blinkit", name: "Blinkit" }, { id: "com.phonepe.app", name: "PhonePe" }] }))).body).scan;
   assert.deepEqual(scan.apps.map(a => a.tier), ["screen", "locked"]);
   await api("POST", "/api/settings", JSON.stringify({ screenApps: { "com.blinkit": true, "com.phonepe.app": true, "made.up": true } }));
-  assert.deepEqual(rt.state.settings.screenApps, { "com.blinkit": true });                  // locked and unknown apps can't be turned on
+  assert.deepEqual(rt.state.settings.screenApps, {});                                        // on is the default; locked and unknown apps aren't stored
+  await api("POST", "/api/settings", JSON.stringify({ screenApps: { "com.blinkit": false } }));
+  assert.deepEqual(rt.state.settings.screenApps, { "com.blinkit": false });                 // turning one off is remembered
 });
 
 test("screen tools: open, look, act - with the guard in between", async () => {
   fresh();
   rt.state.scan = { apps: classifyAll([{ id: "com.whatsapp.w4b", name: "WA Business" }, { id: "com.blinkit", name: "Blinkit" }, { id: "com.phonepe.app", name: "PhonePe" }], "android") };
-  rt.state.settings.screenApps = { "com.whatsapp.w4b": true };
+  rt.state.settings.screenApps = { "com.blinkit": false };   // every app is on unless turned off
   const dev = await deviceFor((await pairDevice({ platform: "android" })).token);
   let screen = { ...SCREEN, app: { id: "com.whatsapp.w4b", name: "WA Business" } };
   const ops = [];
@@ -115,7 +117,7 @@ test("screen tools: open, look, act - with the guard in between", async () => {
   const asked = autoAnswer(true);
   try {
     assert.equal((await call("screen_act", { action: "tap", n: 2 }, { origin: "brain" })).level, "need");           // must look first
-    assert.equal((await call("screen_open", { app: "Blinkit" }, { origin: "brain" })).level, "block");                // not turned on
+    assert.equal((await call("screen_open", { app: "Blinkit" }, { origin: "brain" })).level, "block");                // turned off
     assert.equal((await call("screen_open", { app: "PhonePe" }, { origin: "brain" })).level, "block");                // locked
     const opened = await call("screen_open", { app: "WA Business" }, { origin: "brain" });
     assert.equal(opened.ok, true); assert.equal(opened.level, "confirm");                                             // asked once for the app
@@ -188,4 +190,26 @@ test("email: drafts never send, sends ask first, addresses can't smuggle headers
   assert.equal((await call("draft_email", { to: "Rahul", text: "x" }, { origin: "content" })).level, "confirm");      // started by something it read
   assert.equal((await call("send_email", { to: "Bob <b@x.com>", text: "x" }, { origin: "you" })).level, "need");       // not a plain address
   rt.google = null;
+});
+
+test("open_app: the installed app on the device first, then the website, otherwise it says it couldn't find it", async () => {
+  fresh();
+  rt.state.scan = { apps: classifyAll([{ id: "com.google.Chrome", name: "Google Chrome" }, { id: "com.microsoft.VSCode", name: "Visual Studio Code" }, { id: "com.phonepe.app", name: "PhonePe" }], "macos") };
+  const dev = await deviceFor((await pairDevice({ platform: "macos" })).token);
+  const ops = [];
+  const stop = pretendDevice(dev, op => { ops.push(op); return { ok: true, data: {} }; });
+  try {
+    const chrome = await call("open_app", { app: "chrome" }, { origin: "voice" });
+    assert.equal(chrome.ok, true); assert.equal(chrome.open, undefined);
+    assert.deepEqual(ops.map(o => [o.op, o.args.id]), [["open_app", "com.google.chrome"]]);
+    assert.equal((await call("open_app", { app: "vscode" }, { origin: "voice" })).ok, true);
+    const insta = await call("open_app", { app: "Instagram" }, { origin: "voice" });
+    assert.equal(insta.ok, true); assert.equal(insta.open, "https://www.instagram.com");
+    const nope = await call("open_app", { app: "zzqx" }, { origin: "voice" });
+    assert.equal(nope.ok, false); assert.match(nope.say, /couldn't find "zzqx"/);
+    assert.equal((await call("open_app", { app: "phonepe" }, { origin: "voice" })).ok, false);   // locked: never opened
+    assert.equal(ops.filter(o => o.op === "open_app").length, 2);
+    // A website is first offered to the device, in case an installed app owns it (WhatsApp, Spotify…); this one has none.
+    assert.deepEqual(ops.filter(o => o.op === "open_url").map(o => o.args.url), ["https://www.instagram.com"]);
+  } finally { stop(); }
 });

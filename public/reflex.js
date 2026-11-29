@@ -10,7 +10,7 @@
 
 export const STABLE_MS = 140;
 
-const VERBS = "email|draft|open|launch|start|close|search|google|look up|find|play|pause|resume|skip|message|text|whatsapp|send|tell|" +
+const VERBS = "email|draft|open|launch|start|close|search|type|google|look up|find|play|pause|resume|unpause|skip|next|previous|mute|unmute|volume|turn|message|text|whatsapp|send|tell|" +
   "set|remind|note|order|get me|pay|transfer|navigate|take me|directions|add|put|schedule|create|make|book|read|check|" +
   "show|give|stop|call|save|write|brief|what|how";
 const SPLIT = new RegExp(
@@ -31,9 +31,37 @@ export const SITES = {
   "prime video": "https://www.primevideo.com", telegram: "https://web.telegram.org", chatgpt: "https://chatgpt.com",
   uber: "https://m.uber.com", ola: "https://book.olacabs.com", "youtube music": "https://music.youtube.com",
   google: "https://www.google.com", notion: "https://www.notion.so", razorpay: "https://dashboard.razorpay.com",
+  instagram: "https://www.instagram.com", facebook: "https://www.facebook.com", twitter: "https://x.com", x: "https://x.com",
+  threads: "https://www.threads.net", pinterest: "https://www.pinterest.com", snapchat: "https://web.snapchat.com",
+  reddit: "https://www.reddit.com", quora: "https://www.quora.com", wikipedia: "https://en.wikipedia.org",
+  amazon: "https://www.amazon.in", flipkart: "https://www.flipkart.com", myntra: "https://www.myntra.com",
+  meesho: "https://www.meesho.com", blinkit: "https://blinkit.com", zepto: "https://www.zeptonow.com", bigbasket: "https://www.bigbasket.com",
+  claude: "https://claude.ai", gemini: "https://gemini.google.com", perplexity: "https://www.perplexity.ai",
+  outlook: "https://outlook.live.com", "google docs": "https://docs.google.com", docs: "https://docs.google.com",
+  "google sheets": "https://sheets.google.com", slides: "https://slides.google.com", "google photos": "https://photos.google.com",
+  photos: "https://photos.google.com", "google meet": "https://meet.google.com", meet: "https://meet.google.com",
+  zoom: "https://zoom.us", slack: "https://app.slack.com", discord: "https://discord.com/app", teams: "https://teams.microsoft.com",
+  figma: "https://www.figma.com", canva: "https://www.canva.com", trello: "https://trello.com", jira: "https://www.atlassian.com/software/jira",
+  linear: "https://linear.app", vercel: "https://vercel.com", stackoverflow: "https://stackoverflow.com", "stack overflow": "https://stackoverflow.com",
+  "jio cinema": "https://www.jiocinema.com", jiocinema: "https://www.jiocinema.com", sonyliv: "https://www.sonyliv.com",
+  "apple music": "https://music.apple.com", "amazon music": "https://music.amazon.in", gaana: "https://gaana.com", jiosaavn: "https://www.jiosaavn.com",
+  irctc: "https://www.irctc.co.in", makemytrip: "https://www.makemytrip.com", "book my show": "https://in.bookmyshow.com",
+  bookmyshow: "https://in.bookmyshow.com", rapido: "https://www.rapido.bike", news: "https://news.google.com", "google news": "https://news.google.com",
+  translate: "https://translate.google.com", "google translate": "https://translate.google.com", keep: "https://keep.google.com",
 };
 
-const ENGINES = "google|youtube|amazon|flipkart|wikipedia|github|reddit|linkedin|spotify|maps|google maps|swiggy|zomato";
+// Messages in any app but WhatsApp (the message tool is WhatsApp only).
+const OTHER_CHAT = /\b(?:on|via|in|through|over|using)\s+(?:instagram|insta|ig|telegram|sms|imessage|messages|messenger|facebook|fb|snapchat|snap|linkedin|slack|discord|signal|teams|twitter|x|email|e-mail|mail|gmail)\b/i;
+// One-word messages that are really messages, not surnames.
+const ONE_WORD_MSG = new Set("hi hii hello hey ok okay k yes yeah yep no nope thanks thx ty bye sorry congrats congratulations done coming wait omw lol haha call home late soon".split(" "));
+
+// Words that mean "something inside an app", not an app's name.
+const NOT_A_NAME = /['’]s\b|\b(?:chat|chats|dm|dms|inbox|profile|page|account|story|stories|feed|post|posts|reel|reels|message|messages|conversation|group|channel|video|videos|song|playlist|setting|settings|tab|folder|file|document|photo|photos|of|with|for|from|on|in|at|to|and|her|his|their|our|last|latest|new)\b/i;
+
+// Short names people say for an app.
+export const APP_ALIAS = { vscode: "visual studio code", "vs code": "visual studio code", yt: "youtube", "you tube": "youtube", "yt music": "youtube music", gmaps: "google maps", insta: "instagram", wa: "whatsapp" };
+
+export const ENGINES = "google|youtube|amazon|flipkart|wikipedia|github|reddit|linkedin|spotify|maps|google maps|swiggy|zomato|blinkit|zepto";
 
 export class Step {
   constructor(kind, args = {}, opts = {}) {
@@ -96,6 +124,14 @@ export function parseWhen(text, now = new Date()) {
   return { text: t.replace(/\s+/g, " ").trim().replace(/^[\s,.]+|[\s,.]+$/g, ""), when: when ? when.getTime() : null, seconds };
 }
 
+// A spoken or typed rupee amount -> number (0 if it isn't one).
+const AMT = "\\d[\\d,]*(?:\\.\\d+)?\\s*(?:k|thousand|lakhs?|lacs?)?";
+export function money(s) {
+  const m = String(s || "").trim().toLowerCase().match(/^(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|lakhs?|lacs?)?$/);
+  if (!m) return 0;
+  return Math.round(parseFloat(m[1].replace(/,/g, "")) * (!m[2] ? 1 : /^(k|thousand)$/.test(m[2]) ? 1000 : 100000));
+}
+
 export class Parser {
   constructor(contacts = [], blocked = []) {
     this.setContacts(contacts);
@@ -122,7 +158,9 @@ export class Parser {
       const prev = steps[i - 1], st = steps[i];
       if (st.kind === "search" && prev.kind === "open_app" && !/\bon\s+google\b/i.test(st.clause) && ENGINES.split("|").includes(prev.args.app)) st.args.engine = prev.args.app;
     }
-    return steps;
+    // "type X" only means a search right after opening a site that has one ("open youtube and type X"); otherwise the brain decides.
+    return steps.map((st, i) => st.typed && !(steps[i - 1]?.kind === "open_app" && ENGINES.split("|").includes(steps[i - 1].args.app))
+      ? new Step("ask", { text: st.clause }, { free: true, clause: st.clause }) : st);
   }
 
   clause(c) {
@@ -138,11 +176,16 @@ export class Parser {
     if ((m = lc.match(/^(?:what did i|when did i|what'?s my usual|remember|recall)\s*(.*)$/))) return S("recall", { q: stripText(m[1] || lc) }, { free: true });
 
     // ---- money
-    if ((m = c.match(/^(?:pay|send|transfer)\s+(?:rs\.?|₹|inr|rupees)?\s*([\d,]+)\s*(?:rs|rupees|₹|inr)?\s+to\s+(.+?)(?:\s+for\s+(.+))?$/i))
-      || (m = c.match(/^pay\s+(.+?)\s+(?:rs\.?|₹|inr)?\s*([\d,]+)(?:\s*(?:rs|rupees))?(?:\s+for\s+(.+))?$/i))) {
-      const [amt, to] = /^[\d,]+$/.test(m[1]) ? [m[1], m[2]] : [m[2], m[1]];
-      return S("pay", { to: stripText(to), amount: +amt.replace(/,/g, ""), note: stripText(m[3] || "") }, { free: true });
+    // amounts: 6000 · 6,000 · ₹6000 · 5k · 2.5k · 6 thousand · 1 lakh (speech often adds a trailing "." too)
+    const cm = c.replace(/[\s.!?,]+$/, "");
+    if ((m = cm.match(new RegExp(`^(?:pay|send|transfer)\\s+(?:rs\\.?|₹|inr|rupees)?\\s*(${AMT})\\s*(?:rs|rupees|₹|inr)?\\s+to\\s+(.+?)(?:\\s+for\\s+(.+))?$`, "i")))
+      || (m = cm.match(new RegExp(`^pay\\s+(.+?)\\s+(?:rs\\.?|₹|inr|rupees)?\\s*(${AMT})(?:\\s*(?:rs|rupees))?(?:\\s+for\\s+(.+))?$`, "i")))) {
+      const [amt, to] = new RegExp(`^${AMT}$`, "i").test(m[1].trim()) ? [m[1], m[2]] : [m[2], m[1]];
+      return S("pay", { to: stripText(to), amount: money(amt), note: stripText(m[3] || "") }, { free: true });
     }
+    // Groceries from Blinkit / Zepto / BigBasket go into the cart in the app; paying stays a separate, fingerprinted step.
+    if ((m = c.match(/^(?:order|get me|buy)\s+(.+?)\s+(?:from|on)\s+(blinkit|zepto|bigbasket)$/i)))
+      return S("add_to_cart", { item: stripText(m[1]).replace(/^(?:some|a|an|the)\s+/i, ""), from: m[2].toLowerCase() }, { free: true });
     if ((m = c.match(/^(?:order|get me|buy)\s+(.+?)(?:\s+(?:from|on)\s+(swiggy|zomato|instamart))?$/i)))
       return S("order", { item: stripText(m[1]).replace(/^(my|the|a|an|some)\s+/i, ""), from: (m[2] || "swiggy").toLowerCase() }, { free: true });
 
@@ -185,11 +228,32 @@ export class Parser {
     if ((m = c.match(/^(?:take|make|create|add|write)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(?:saying|that|to say|about|:))?\s*(.*)$/i)) || (m = c.match(/^note(?:\s+down)?\s+(.+)$/i)))
       return S("note", { text: stripText(m[1]) }, { free: true });
 
+    // ---- music controls and volume (whatever is playing on the phone)
+    const MEDIA = "(?:\\s+(?:the\\s+)?(?:music|song|track|video|playback|audio|podcast|it|this|spotify|youtube))?";
+    if (new RegExp(`^(?:pause|hold)${MEDIA}$`, "i").test(lc) || /^stop\s+(?:the\s+)?(?:music|song|video|playback|audio|podcast)$/.test(lc)) return S("media", { action: "pause" });
+    if (new RegExp(`^(?:resume|unpause|continue playing|keep playing|play)${MEDIA}$`, "i").test(lc) && !/^play\s+(?:this|it|spotify|youtube)$/.test(lc) || /^(resume|unpause)$/.test(lc)) return S("media", { action: "play" });
+    if (/^(?:(?:play\s+(?:the\s+)?)?next(?:\s+(?:song|track|video|one))?|skip(?:\s+(?:this|the))?(?:\s+(?:song|track|video|one))?)$/.test(lc)) return S("media", { action: "next" });
+    if (/^(?:(?:play\s+(?:the\s+)?)?(?:previous|last)\s+(?:song|track|video|one)|previous|go back (?:a|one) (?:song|track))$/.test(lc)) return S("media", { action: "previous" });
+    if ((m = lc.match(/^(?:set\s+(?:the\s+)?)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:%|percent)?$/))) return S("volume", { dir: "set", level: Math.min(100, +m[1]) });
+    if (/^(?:turn\s+(?:it|the\s+(?:volume|music|sound))\s+up|volume\s+up|(?:increase|raise)\s+(?:the\s+)?volume|louder)$/.test(lc)) return S("volume", { dir: "up" });
+    if (/^(?:turn\s+(?:it|the\s+(?:volume|music|sound))\s+down|volume\s+down|(?:decrease|lower|reduce)\s+(?:the\s+)?volume|quieter|softer)$/.test(lc)) return S("volume", { dir: "down" });
+    if (/^mute(?:\s+(?:the\s+)?(?:music|sound|volume|phone|it))?$/.test(lc)) return S("volume", { dir: "mute" });
+    if (/^unmute(?:\s+(?:the\s+)?(?:music|sound|volume|phone|it))?$/.test(lc)) return S("volume", { dir: "unmute" });
+
+    // ---- groceries: into the cart (paying is always a separate step)
+    if ((m = c.match(/^(?:add|put)\s+(.+?)\s+(?:to|in|into)\s+(?:my\s+|the\s+)?(?:(blinkit|zepto|instamart|bigbasket)\s+)?(?:cart|basket)(?:\s+(?:on|in|from)\s+(blinkit|zepto|instamart|bigbasket))?$/i)))
+      return S("add_to_cart", { item: stripText(m[1]).replace(/^(?:some|a|an|the)\s+/i, ""), from: (m[2] || m[3] || "blinkit").toLowerCase() }, { free: true });
+
     // ---- search, music, maps
     if ((m = c.match(new RegExp(`^(?:search\\s+(?:on\\s+)?)?(${ENGINES})\\s+for\\s+(.+)$`, "i"))))
       return S("search", { q: stripText(m[2]), engine: m[1].toLowerCase() }, { free: true });
     if ((m = c.match(new RegExp(`^(?:search|google|look up|lookup)(?:\\s+for)?\\s+(.+?)(?:\\s+(?:on|in|using)\\s+(${ENGINES}))?$`, "i"))))
       return S("search", { q: stripText(m[1]), engine: (m[2] || "google").toLowerCase() }, { free: true });
+    if ((m = c.match(/^type\s+(?:in\s+)?(.+?)(?:\s+(?:in|into)\s+(?:the\s+)?search(?:\s+(?:bar|box))?)?$/i))) {
+      const st = S("search", { q: stripText(m[1]), engine: "google" }, { free: true });
+      st[0].typed = true;
+      return st;
+    }
     if ((m = c.match(/^play\s+(.+?)(?:\s+(?:on|in|from)\s+(spotify|youtube|youtube music))?$/i)))
       return S("play", { q: stripText(m[1]), where: (m[2] || "youtube").toLowerCase() }, { free: true });
     if ((m = c.match(/^(?:navigate|take me|directions|get directions|drive|how do i get)\s+(?:to\s+)?(.+)$/i)))
@@ -197,12 +261,15 @@ export class Parser {
 
     // ---- open app / site
     if ((m = c.match(/^(?:open|launch|start|go to|bring up|show|pull up)\s+(?:up\s+)?(?:the\s+|my\s+)?(.+?)(?:\s+app)?$/i))) {
-      const t = stripText(m[1]).toLowerCase();
+      const t0 = stripText(m[1]).toLowerCase(), t = APP_ALIAS[t0] || t0;
       // "open google" may still become "open google pay" (locked) or "open google maps": don't fire early on a prefix.
       const longer = [...Object.keys(SITES), ...this.blocked].some(k => k.startsWith(t + " "));
       if (this.blocked.includes(t)) return S("open_app", { app: t });
       if (SITES[t]) return S("open_app", { app: t }, { early: !longer });
       if (/^[\w-]+\.(com|in|org|io|dev|ai|net|co)(\/\S*)?$/.test(t)) return S("open_app", { app: t });
+      // More than an app's name ("aditi's instagram chat", "my reels on insta"): the brain works out what to open and how.
+      if (t.split(/\s+/).length > 3 || NOT_A_NAME.test(t)) return S("unknown", { text: c }, { free: true });
+      // A plain name I don't know: the server looks for that app on your device (found, or the brain takes over)
       return S("open_app", { app: t }, { early: false, free: true });
     }
     return S("unknown", { text: c }, { free: true });
@@ -210,16 +277,33 @@ export class Parser {
 
   _message(rest, c) {
     // "<name> [on whatsapp] [saying|that|:] <text>"  or  "<name> <text>"
+    // The message tool is WhatsApp only. Any other app named ("on Instagram", "via Telegram") goes to the brain,
+    // which opens that app and works it on screen; it must never quietly become a WhatsApp message.
+    if (OTHER_CHAT.test(c)) return [new Step("unknown", { text: c }, { clause: c, free: true })];
     let r = rest.replace(/^(?:it|this|that)\s+to\s+/i, "").replace(/^to\s+/i, "");
     const lr = r.toLowerCase();
-    let name = null, text = "";
+    let name = null, text = "", known = false;
     for (const [n, canon] of this.contacts) {
-      if (lr === n || lr.startsWith(n + " ") || lr.startsWith(n + ",")) { name = canon; text = r.slice(n.length); break; }
+      if (lr === n || lr.startsWith(n + " ") || lr.startsWith(n + ",")) { name = canon; known = true; text = r.slice(n.length); break; }
+    }
+    // "<text> to <contact>": send "hi" to mom, send a message saying hi to Riya on WhatsApp
+    if (!name) for (const [n, canon] of this.contacts) {
+      const m = r.match(new RegExp(`^(.+?)\\s+to\\s+${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s+on\\s+whatsapp)?[.!]?$`, "i"));
+      if (m) { name = canon; known = true; text = m[1].replace(/^(?:an?\s+)?(?:whatsapp\s+)?(?:message|text|msg)\b\s*/i, ""); break; }
     }
     if (!name) {
       const m = r.match(/^(.+?)(?:\s+on\s+whatsapp)?(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say|and say)\s+)(.+)$/i);
       if (m) { name = stripText(m[1]); text = m[2]; } else { name = r.split(/\s+/)[0]; text = r.slice(name.length); }
     }
+    // Not someone in your contacts: the brain says so (or finds who you mean). Never a message to a made-up name.
+    const ln = name.toLowerCase();
+    if (!known && this.contacts.length && !this.contacts.some(([n]) => n === ln || (ln.length >= 3 && n.startsWith(ln))))
+      return [new Step("unknown", { text: c }, { clause: c, free: true })];
+    // "msg aditi sinha": one leftover word with no "saying" is most likely a surname, not a message. A contact saved
+    // as just "Aditi" may not be that person, so the brain checks instead of guessing.
+    const said = /^\s*(?:on\s+whatsapp)?\s*(?:[,:]|saying|that says|that|to say|and say)\s*/i.test(text);
+    const one = stripText(text).toLowerCase();
+    if (!said && /^[a-z]+$/.test(one) && !ONE_WORD_MSG.has(one)) return [new Step("unknown", { text: c }, { clause: c, free: true })];
     text = text.replace(/^\s*(?:on\s+whatsapp)?\s*(?:[,:]|saying|that says|that|to say|and say)?\s*/i, "");
     const dep = DEP.test(text);
     return [new Step("message", { to: name, text: stripText(text) }, { clause: c, free: true, dep, early: !dep })];

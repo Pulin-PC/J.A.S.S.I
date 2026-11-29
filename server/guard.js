@@ -20,6 +20,7 @@ export const screenRisk = label => (SPEND.test(label) ? "spend" : COMMIT.test(la
 // kinds: read · self (changes only your own stuff) · link (fills an app, you tap the last button)
 //        send (reaches other people) · pay (moves money) · script (Code Mode: each inner call is checked again)
 //        screen (works an app on your device: one tap, one line of typing, one scroll)
+//        commit (a local app's script that saves, closes or deletes: asks first)
 // origin: you (voice/typed) · brain (AI acting for you) · content (AI after reading emails/pages) · mcp (another AI app)
 // screen: { app, appName, locked, allowed, action, label, key, session } - facts about the step, filled in by the server
 export function decide({ tool, kind, args = {}, amount = 0, origin = "you", blockedApps = [], spentToday = 0, limits = {}, screen = null }) {
@@ -47,9 +48,12 @@ export function decide({ tool, kind, args = {}, amount = 0, origin = "you", bloc
     if (s.locked) return { level: "block", reason: "money, ID and password apps stay locked" };
     if (!s.app) return { level: "block", reason: "I have to look at the screen first" };
     if (!s.allowed) return { level: "block", reason: `${s.appName || "that app"} isn't turned on. Turn it on in Settings, under Apps` };
-    const press = s.action === "tap" || s.action === "key";
+    const press = s.action === "tap" || s.action === "key";   // (a key with no risk falls through to the session rule)
     if (press) {
-      const risk = s.action === "key" ? "commit" : screenRisk(s.label);
+      // Enter sends in a chat box but only searches in a search box (the box's own words say which). Tab and Escape change nothing.
+      const risk = s.action !== "key" ? screenRisk(s.label)
+        : s.key !== "enter" ? ""
+        : /\b(search|find|look for|query)\b/i.test(s.label || "") && !screenRisk(s.label) ? "" : "commit";
       if (risk === "spend") return { level: "fingerprint", reason: "this button can spend money" };
       if (risk === "commit") return { level: "confirm", reason: "this can send or change something for good" };
       if (s.action === "tap" && !String(s.label || "").trim()) return { level: "confirm", reason: "this button has no name, so I can't tell what it does" };
@@ -60,6 +64,9 @@ export function decide({ tool, kind, args = {}, amount = 0, origin = "you", bloc
 
   // A connected app's tool that can move money: the amount can't be checked from here, so it always needs a fingerprint.
   if (kind === "spend") return { level: "fingerprint", reason: "this can spend money" };
+
+  // A local app's script that can save over, close or delete things (decided from the code itself).
+  if (kind === "commit") return { level: "confirm", reason: "this can save over, close or delete things for good" };
 
   if (kind === "send") {
     if (origin === "content") return { level: "fingerprint", reason: "a message to other people, started by something I read" };

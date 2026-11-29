@@ -1,7 +1,9 @@
 // J.A.S.S.I dashboard: live speech -> reflex parser (mid-sentence) -> server tools (through the safety guard).
-import { Parser, STABLE_MS } from "./reflex.js";
+import { Parser, STABLE_MS, ENGINES, SITES } from "./reflex.js";
 import { initSetup, showSignin, openOnboarding, openSettings, closeSettings } from "./setup.js";
 import { native, onNative } from "./native.js";
+import { createEar } from "./ear.js";
+import { recordUntilSilence, transcribe } from "./recorder.js";
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -40,11 +42,12 @@ if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged 
 // Stop talking, wherever the voice comes from (the browser, or the native app's own voice).
 function hush() { try { window.speechSynthesis?.cancel(); } catch {} if (native) { native.speakStop(); clearTimeout(speak.t); } }
 function speak(text) {
-  if (!talkBack || !text) return;
+  if (!talkBack || !text) return void talkDone();
   const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi");
-  if (native) {   // WebViews have no reliable voice of their own
-    hush(); native.speak({ text: clean, lang: "en-IN" }); setMode("speaking");
-    speak.t = setTimeout(() => { if (document.body.classList.contains("speaking")) setMode("idle"); }, Math.min(15000, 600 + clean.length * 65));
+  // The page's own voice (Daniel, en-GB) sounds natural on the desktop app too; phone WebViews have no reliable one.
+  if (native && !(voice && !/^(android|ios)$/.test(native.platform))) {
+    hush(); native.speak({ text: clean, lang: "en-IN" }); setMode("speaking"); bubble({ state: "speaking" });
+    speak.t = setTimeout(() => { if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); }, Math.min(15000, 600 + clean.length * 65));
     return;
   }
   if (!("speechSynthesis" in window)) return;
@@ -52,19 +55,20 @@ function speak(text) {
   const u = new SpeechSynthesisUtterance(clean);
   if (voice) u.voice = voice;
   u.rate = 1.06; u.pitch = .95;
-  u.onstart = () => setMode("speaking");
-  u.onend = () => { if (document.body.classList.contains("speaking")) setMode("idle"); };
+  u.onstart = () => { setMode("speaking"); bubble({ state: "speaking" }); };
+  u.onend = () => { if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); };
   speechSynthesis.speak(u);
 }
 
 // ================================================================ UI state
 const MODES = ["idle", "listening", "thinking", "speaking"];
-const MODE_TXT = { idle: "Ready", listening: "Listening", thinking: "Working", speaking: "Talking" };
+const MODE_TXT = { idle: "Ready · tap to talk", listening: "Listening", thinking: "Working", speaking: "Talking" };
 function setMode(m) {
   for (const x of MODES) document.body.classList.toggle(x, x === m);
   $("#state").textContent = MODE_TXT[m];
 }
 function reply(text, err = false) {
+  if (text && ear.mode !== "off") bubble({ text: String(text), who: "jassi" });
   const el = $("#reply");
   el.classList.toggle("err", err);
   el.textContent = "";
@@ -109,6 +113,9 @@ function words(s) {
 }
 
 // ================================================================ the utterance engine (mid-sentence actions)
+const ENGINE_LIST = ENGINES.split("|");
+const searchFollows = (steps, i) => steps[i].kind === "open_app" && steps[i + 1]?.kind === "search" && steps[i + 1].args.engine === steps[i].args.app;
+
 class Utterance {
   constructor(source) {
     this.source = source; this.t0 = performance.now(); this.fired = new Map(); this.firstSeen = new Map();
@@ -122,6 +129,11 @@ class Utterance {
     const now = performance.now();
     steps.forEach((st, i) => {
       if (this.fired.has(i)) return;
+      // "open youtube and type X": the search opens YouTube itself, so there is one tab, not two
+      if (searchFollows(steps, i)) { this.fired.set(i, "merged"); return; }
+      // The native apps hand every link to the system browser (a new tab each time): a site with search
+      // waits until it's clear whether a search on it follows.
+      if (native && st.kind === "open_app" && ENGINE_LIST.includes(st.args.app) && !ended && !steps.slice(i + 1).some(s => s.kind !== "unknown")) return;
       const closed = ended || i < steps.length - 1;
       if (["unknown", "ask", "stop"].includes(st.kind) || st.dep || st.hold) return;   // handled at the end
       if (!closed) {
@@ -158,8 +170,15 @@ class Utterance {
       if (/^(yes|yeah|yep|sure|do it|send it|go ahead|confirm|ok|okay)\b/i.test(this.text)) return answerOk(true);
       if (/^(no|nope|cancel|don't|stop)\b/i.test(this.text)) return answerOk(false);
     }
-    const actions = rest.filter(([s]) => !["unknown", "ask"].includes(s.kind));
     const thinking = rest.filter(([s]) => ["unknown", "ask"].includes(s.kind));
+    // Any part I'm not sure of: the brain (a real agent) takes the whole rest of the sentence, in order, with what's
+    // already done, instead of me guessing at the clear parts and leaving holes.
+    if (thinking.length) {
+      rest.forEach(([, i]) => this.fired.set(i, true));
+      const done = this.steps.filter((s, i) => this.fired.get(i) !== "merged" && !rest.some(([, j]) => j === i)).map(s => s.clause);
+      return askBrain(done.length ? `${this.text}\n[Already done by J.A.S.S.I, don't repeat: ${done.join("; ")}]` : this.text);
+    }
+    const actions = rest;
     if (actions.length >= 2 || (actions.length && actions.some(([s]) => s.dep) && actions.some(([s]) => s.hold))) {
       actions.forEach(([, i]) => this.fired.set(i, true));
       renderHeard(this.text, this.steps, new Set(this.fired.keys()));
@@ -167,7 +186,6 @@ class Utterance {
     } else {
       for (const [s, i] of actions) { this.fire(s, i, false); }
     }
-    if (thinking.length) await askBrain(thinking.length === this.steps.length ? this.text : thinking.map(([s]) => s.clause).join(", "));
   }
 }
 let cur = null;
@@ -181,7 +199,7 @@ function markEarly(i, u, ms) {
 }
 
 // ================================================================ running things
-const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", timer: "Timer", reminder: "Reminder", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
+const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", timer: "Timer", reminder: "Reminder", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", media: "Music", volume: "Volume", add_to_cart: "Cart", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
 
 async function runStep(st, { early, u, t }) {
   setMode("thinking");
@@ -189,16 +207,26 @@ async function runStep(st, { early, u, t }) {
   const r = await post("/api/step", { step: st, early });
   bindCard(card, r);
   if (t) { stats.times.push(performance.now() - t); updateStats(); }
+  if (handOver(r, st.clause, u?.text)) return;
   afterResult(r);
+}
+// A direct step that couldn't work out what you meant (an app or person it can't find, something missing) is not
+// the end: the brain gets your whole sentence and does it properly. Only when the brain is offline do you see the gap.
+function handOver(r, clause, text) {
+  if (r.ok || r.level !== "need" || !S?.brain?.on || !text) return false;
+  askBrain(`${text}\n[J.A.S.S.I couldn't do "${clause}" directly: ${r.say} Work out what was meant and do it.]`);
+  return true;
 }
 
 async function runCodeMode(steps) {
   setMode("thinking");
   const r = await post("/api/run", { steps });
   for (const x of r.results || []) if (x.open) openLink(x.open, x);
+  const gap = (r.results || []).find(x => !x.ok && x.level === "need");
+  if (gap && handOver(gap, gap.title || "one step", steps.map(s => s.clause).join(", "))) return refresh();
   reply(r.say || "Done.", !r.ok);
   speak(r.say);
-  if (!talkBack) setMode("idle");
+  if (!talkBack) { setMode("idle"); talkDone(); }
   refresh();
 }
 
@@ -208,26 +236,74 @@ async function askBrain(text) {
   const r = await post("/api/ask", { text });
   reply(r.say || "…", !!r.error);
   speak(r.say);
-  if (!talkBack) setMode("idle");
+  if (!talkBack) { setMode("idle"); talkDone(); }
   refresh();
 }
 
 function afterResult(r) {
   if (r.needApp) toast("Not connected", r.say, "", { label: "Open Settings", fn: () => openSettings("apps") });
   if (r.say) { reply(r.say, !r.ok); speak(r.say); }
-  if (!talkBack || !r.say) setMode("idle");
+  if (!talkBack || !r.say) { setMode("idle"); talkDone(); }
   if (r.ok && r.open) openLink(r.open, r);
   if (r.ok && r.tool === "business_brief") showBrief(r);
   refresh();
 }
 
-function openLink(url, r) {
-  if (!LS.get("jassi.autoOpen") || LS.get("jassi.autoOpen") === "on") {
-    if (native) return void native.openExternal(new URL(url, location.href).href);
-    const w = window.open(url, "_blank", "noopener");
-    if (!w && !openLink.warned) { openLink.warned = true; toast("Pop-ups blocked", "Use the button on the action card, or allow pop-ups for this page."); }
+async function openLink(url, r, clicked) {
+  if (!clicked && LS.get("jassi.autoOpen") === "off") return;
+  const href = new URL(url, location.href).href;
+  const app = waApp(href);
+  if (native) {
+    if (app && (await native.openExternal(app))?.ok) return;   // shells that refuse app links fall back to wa.me (the phones hand it to the app)
+    return void native.openExternal(href);
   }
+  if (app) return tryApp(app, href);
+  // A site with search (YouTube, Google…) that I opened a moment ago: go to the new page in that same tab.
+  const host = new URL(href).host, prev = siteTabs.get(host);
+  if (prev && !prev.closed) { try { prev.location.href = href; prev.focus(); return; } catch {} }
+  const reuse = SEARCH_HOSTS.has(host);   // only these big sites keep a link back to this tab; every other site opens fully apart
+  const w = window.open(href, "_blank", reuse ? "" : "noopener");
+  if (w && reuse) siteTabs.set(host, w);
+  if (!w && !openLink.warned) { openLink.warned = true; toast("Pop-ups blocked", "Use the button on the action card, or allow pop-ups for this page."); }
 }
+
+const siteTabs = new Map();
+const SEARCH_HOSTS = new Set(ENGINE_LIST.map(e => SITES[e] && new URL(SITES[e]).host).filter(Boolean));
+
+// WhatsApp opens in the installed app; the web version is only the fallback.
+function waApp(url) {
+  let u; try { u = new URL(url); } catch { return null; }
+  if (u.hostname === "web.whatsapp.com") return "whatsapp://";
+  if (!/^(wa\.me|api\.whatsapp\.com)$/.test(u.hostname)) return null;
+  const phone = (u.searchParams.get("phone") || u.pathname).replace(/\D/g, ""), text = u.searchParams.get("text") || "";
+  return "whatsapp://send?" + [phone && "phone=" + phone, text && "text=" + encodeURIComponent(text)].filter(Boolean).join("&");
+}
+// If the page still has focus 2 s later, the app didn't open: offer a tap (browsers may want one), then the web.
+function tryApp(app, web, again) {
+  let left = false;
+  const gone = () => { left = true; };
+  window.addEventListener("blur", gone, { once: true });
+  document.addEventListener("visibilitychange", gone, { once: true });
+  location.href = app;
+  setTimeout(() => {
+    window.removeEventListener("blur", gone); document.removeEventListener("visibilitychange", gone);
+    if (left) return;
+    if (!again) toast("Open WhatsApp", "Tap to open the chat in the WhatsApp app.", "", { label: "Open WhatsApp", fn: () => tryApp(app, web, true) });
+    else toast("WhatsApp app not found", "Use WhatsApp on the web instead.", "", { label: "Open on the web", fn: () => window.open(web, "_blank", "noopener") });
+  }, 2000);
+}
+document.addEventListener("click", e => {
+  const a = e.target.closest?.("a.open");
+  if (!a || !waApp(a.href)) return;
+  e.preventDefault();
+  openLink(a.href, null, true);
+});
+
+// ================================================================ plain words for the guard's labels
+const LEVEL_SAY = { auto: "done on its own", confirm: "you said yes", fingerprint: "your fingerprint", block: "blocked" };
+const LEVEL_TIP = { auto: "Safe enough to do without asking you", confirm: "You approved this", fingerprint: "You approved this with your fingerprint", block: "The safety guard stopped this" };
+const WHO_SAY = { you: "asked by you", voice: "by voice", tap: "by tap", brain: "AI brain", content: "after reading a message", mcp: "another AI app" };
+const DECISION_SAY = { auto: "done on its own", approved: "you said yes", "approved with fingerprint": "your fingerprint", declined: "you said no", blocked: "blocked by the guard" };
 
 // ================================================================ action feed (fed by the live event stream too)
 const cards = new Map();
@@ -249,16 +325,16 @@ function bindCard(li, r) {
   li.querySelector(".ms").textContent = r.ms != null ? r.ms + " ms" : "";
   li.querySelector(".say").textContent = r.say || "";
   const tags = li.querySelector(".tags");
-  const lvl = r.level === "need" ? "" : r.declined ? `<span class="tag block">you said no</span>` : r.level ? `<span class="tag ${r.level}">${{ auto: "auto", confirm: "you said yes", fingerprint: "fingerprint", block: "blocked" }[r.level] || r.level}</span>` : "";
-  tags.insertAdjacentHTML("beforeend", lvl + (r.via && r.via !== "voice" ? `<span class="tag via">${esc(r.via)}</span>` : "") + (r.reason && r.level !== "auto" ? `<span class="tag">${esc(r.reason)}</span>` : ""));
+  const lvl = r.level === "need" ? "" : r.declined ? `<span class="tag block">you said no</span>` : r.level ? `<span class="tag ${r.level}" title="${esc(LEVEL_TIP[r.level] || "")}">${esc(LEVEL_SAY[r.level] || r.level)}</span>` : "";
+  tags.insertAdjacentHTML("beforeend", lvl + (r.via && r.via !== "voice" ? `<span class="tag via">${esc(WHO_SAY[r.via] || r.via)}</span>` : "") + (r.reason && r.level !== "auto" ? `<span class="tag">${esc(r.reason)}</span>` : ""));
   if (r.ok && r.open) li.insertAdjacentHTML("beforeend", `<a class="open" href="${esc(r.open)}" target="_blank" rel="noopener">${esc(openLabel(r))} ↗</a>`);
   if (r.ok && r.reminders) li.insertAdjacentHTML("beforeend", r.reminders.map(x => `<a class="open" href="${esc(x.open)}" target="_blank" rel="noopener">${esc(x.customer)} ↗</a>`).join(""));
   if (r.ok && r.ics) li.insertAdjacentHTML("beforeend", `<a class="open" href="${esc(r.ics)}">Add to my calendar ↓</a>`);
   if (r.ok && r.emails) li.querySelector(".say").innerHTML = r.emails.map(m => `<div>• <b>${esc(m.from)}</b>: ${esc(m.subject)}${m.warning ? ` <span class="tag block">${esc(m.warning)}</span>` : ""}</div>`).join("");
   pulseApp(r.tool);
 }
-const openLabel = r => ({ draft_message: "Open WhatsApp · tap Send", send_email: "Open email", draft_email: "Open the draft", directions: "Start in Maps", play: "Play", web_search: "See results", open_app: "Open" })[r.tool] || "Open";
-const TOOL_APP = { order_food: "swiggy", pay: "razorpay", add_event: "calendar", list_events: "calendar", draft_message: "whatsapp", send_email: "gmail", draft_email: "gmail", read_email: "gmail", directions: "maps", play: "youtube", web_search: "youtube", business_brief: "books", chase_unpaid: "books" };
+const openLabel = r => ({ send_message: r.via === "instagram" ? "Open Instagram" : "Open WhatsApp · tap Send", add_to_cart: "See results", draft_message: "Open WhatsApp · tap Send", send_email: "Open email", draft_email: "Open the draft", directions: "Start in Maps", play: "Play", web_search: "See results", open_app: "Open" })[r.tool] || "Open";
+const TOOL_APP = { order_food: "swiggy", pay: "razorpay", add_event: "calendar", list_events: "calendar", draft_message: "whatsapp", send_message: "whatsapp", send_email: "gmail", draft_email: "gmail", read_email: "gmail", directions: "maps", play: "youtube", web_search: "youtube", business_brief: "books", chase_unpaid: "books" };
 function pulseApp(tool) {
   const el = document.querySelector(`.apps li[data-id="${TOOL_APP[tool]}"]`);
   if (!el) return;
@@ -299,6 +375,7 @@ function showOk(a) {
   const end = a.at + a.timeoutMs;
   showOk.t = setInterval(() => { const s = Math.max(0, Math.round((end - Date.now()) / 1000)); $("#ok-timer").textContent = s + " s"; }, 250);
   if (a.level === "confirm") setTimeout(() => $("#ok-yes").focus(), 50);
+  if (a.level === "fingerprint") fingerprint.open();
 }
 function hideOk() {
   pendingOk = null; $("#ok").hidden = true; clearInterval(showOk.t);
@@ -313,30 +390,45 @@ async function answerOk(yes) {
 }
 $("#ok-yes").onclick = () => answerOk(true);
 $("#ok-no").onclick = $("#ok-no2").onclick = () => answerOk(false);
-// fingerprint: hold for 1.2 s (stands in for the phone's fingerprint prompt)
-(() => {
-  const f = $("#finger"); let raf = 0, start = 0;
+// fingerprint: the native apps open the device's own prompt by themselves the moment approval is needed
+// (Android BiometricPrompt, Touch ID on a Mac, Windows Hello, Face ID / Touch ID on iPhone). Only a device with
+// none of those, or a plain browser, falls back to holding the button for 1.2 s.
+const fingerprint = (() => {
+  const f = $("#finger"), txt = $(".finger-txt"); let raf = 0, start = 0, asking = false;
   const HOLD = 1200;
+  let bio = !!native;
+  const label = () => {
+    txt.textContent = bio ? "Confirm with your fingerprint or face on this device" : "Hold to approve with your fingerprint";
+    f.setAttribute("aria-label", bio ? "Ask for my fingerprint again" : "Hold to approve with fingerprint");
+  };
   const tick = () => {
     const p = Math.min(1, (performance.now() - start) / HOLD);
     $("#f-fill").style.strokeDashoffset = 339.3 * (1 - p);
     if (p >= 1) { f.classList.remove("holding"); f.classList.add("done"); setTimeout(() => answerOk(true), 250); return; }
     raf = requestAnimationFrame(tick);
   };
-  let bio = !!native;   // native apps ask for the real fingerprint / face; if the device has none, hold-to-approve stays
-  const down = async e => {
+  async function ask() {
+    const id = pendingOk?.id;
+    if (!bio || asking || !id || pendingOk.level !== "fingerprint") return;
+    // the system prompt only shows while the app is in front: wait until it is
+    if (document.hidden) return void document.addEventListener("visibilitychange", () => pendingOk?.id === id && ask(), { once: true });
+    asking = true; f.classList.add("holding");
+    const r = await native.biometric({ reason: pendingOk.title || "Approve" }).catch(() => ({ ok: false }));
+    asking = false; f.classList.remove("holding");
+    if (pendingOk?.id !== id) return;
+    if (r.ok) { f.classList.add("done"); return void setTimeout(() => answerOk(true), 150); }
+    if (r.error === "unsupported") { bio = false; label(); return; }   // no sensor or none set up: hold the button instead
+    txt.textContent = "Not confirmed. Tap the fingerprint to try again";
+  }
+  const down = e => {
     e.preventDefault(); if (f.classList.contains("done")) return;
-    if (bio) {
-      const id = pendingOk?.id;
-      const r = await native.biometric({ reason: pendingOk?.title || "Approve" }).catch(() => ({ ok: false }));
-      if (r.ok && pendingOk?.id === id) { f.classList.add("done"); return void setTimeout(() => answerOk(true), 150); }
-      if (r.error === "unsupported") bio = false;
-      return;
-    }
+    if (bio) return void ask();
     start = performance.now(); f.classList.add("holding"); beep(520, .05); raf = requestAnimationFrame(tick);
   };
-  const up = () => { if (f.classList.contains("done")) return; cancelAnimationFrame(raf); f.classList.remove("holding"); $("#f-fill").style.strokeDashoffset = 339.3; };
+  const up = () => { if (bio || f.classList.contains("done")) return; cancelAnimationFrame(raf); f.classList.remove("holding"); $("#f-fill").style.strokeDashoffset = 339.3; };
   f.addEventListener("pointerdown", down); f.addEventListener("pointerup", up); f.addEventListener("pointerleave", up);
+  label();
+  return { open() { label(); setTimeout(ask, 300); } };   // a beat so the card is on screen behind the system prompt
 })();
 
 // ================================================================ brief
@@ -398,8 +490,24 @@ function runText(text, likeVoice = $("#sim").checked) {
   next();
 }
 $("#cmd").onsubmit = e => { e.preventDefault(); const v = $("#cmd-in").value; $("#cmd-in").value = ""; runText(v); };
+// Examples in the empty command box, so it's clear what J.A.S.S.I can do.
+const EXAMPLES = ["Set a timer for 10 minutes", "Read my emails", "Remind me to call Riya at 6 pm", "Open YouTube and search lo-fi music", "Directions to the nearest metro", "Order my usual"];
+let exI = -1;
+setInterval(() => {
+  const i = $("#cmd-in");
+  if (document.activeElement === i || i.value) return;
+  i.placeholder = `Try: “${EXAMPLES[exI = (exI + 1) % EXAMPLES.length]}”`;
+}, 4000);
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+// The browser's error codes, in plain words.
+const MIC_ERR = {
+  "not-allowed": ["Microphone is blocked", "Allow the microphone for this site (the icon by the address bar), then try again. Or type instead."],
+  "service-not-allowed": ["Microphone is blocked", "This browser won't let the site listen. Try Chrome, or type instead."],
+  "audio-capture": ["No microphone found", "Plug in or turn on a microphone, then try again."],
+  "network": ["Voice needs the internet", "Check your connection and try again, or type instead."],
+  "language-not-supported": ["Can't listen in this language", "Please type instead."],
+};
 let rec = null, silence = null, micStream = null, analyser = null;
 // Inside a native app the device's own speech engine listens and sends the words over the bridge.
 let nativeU = null;
@@ -427,7 +535,42 @@ onNative("speech", d => {
 });
 onNative("speech-end", () => { const u = nativeU; if (!rec) return; if (u?.text && !u.ended) u.onText(u.text, true); stopListening(); });
 
+// The Windows app: Windows' own dictation hears nothing for apps from outside the Store, so the page records
+// the mic and the server turns it into words (recorder.js). Hands-free waits for a wake engine there, like Android.
+const SERVER_EARS = native?.platform === "windows";
+async function listenServer() {
+  if (rec) return stopListening();
+  hush();
+  seenWords.clear();
+  cur = new Utterance("voice");
+  const u = cur;
+  const bars = [...document.querySelectorAll("#bars line")];
+  const take = recordUntilSilence({ onLevel(l) {
+    document.documentElement.style.setProperty("--lvl", l.toFixed(3));
+    bars.forEach((b, i) => b.style.opacity = .15 + l * (.5 + (i * 7 % 5) / 10));
+  } });
+  rec = take;
+  setMode("listening");
+  $("#heard").innerHTML = `<span class="hint">Listening…</span>`;
+  sfx.fire();
+  let audio;
+  try { audio = await take.done; }
+  catch { if (rec === take) { stopListening(); toast("Microphone is off", "Allow the microphone for J.A.S.S.I (Windows Settings, Privacy & security, Microphone), then try again."); } return; }
+  if (rec !== take) return;               // stopped: nothing to send
+  stopListening();
+  if (!audio) return;                     // nothing was said
+  $("#heard").innerHTML = `<span class="hint">…</span>`;
+  try {
+    const text = await transcribe(audio);
+    if (cur !== u || u.ended) return;
+    if (text) { u.onText(text, false); u.onText(text, true); } else $("#heard").innerHTML = `<span class="hint">I didn't catch that.</span>`;
+  } catch (e) {
+    toast("Can't listen", e.code === "unsupported" ? "Voice needs the live site. You can type instead." : "I couldn't turn that into words. Please try again.");
+  }
+}
+
 async function startListening() {
+  if (SERVER_EARS) return listenServer();
   if (native) return listenNative();
   if (!SR) { toast("No voice here", "This browser can't listen. Use Chrome, or type instead."); return; }
   if (rec) return stopListening();
@@ -445,7 +588,10 @@ async function startListening() {
     clearTimeout(silence);
     silence = setTimeout(() => { u.onText(text, true); stopListening(); }, 900);
   };
-  rec.onerror = e => { if (e.error !== "no-speech" && e.error !== "aborted") toast("Mic problem", e.error); stopListening(); };
+  rec.onerror = e => {
+    if (e.error !== "no-speech" && e.error !== "aborted") toast(...(MIC_ERR[e.error] || ["Mic problem", "Something stopped the microphone. Please try again, or type instead."]));
+    stopListening();
+  };
   rec.onend = () => { if (rec) { if (u.text && !u.ended) u.onText(u.text, true); stopListening(); } };
   try { rec.start(); } catch {}
   setMode("listening");
@@ -458,7 +604,10 @@ function stopListening() {
   try { r?.stop(); } catch {}
   if (document.body.classList.contains("listening")) setMode("idle");
   document.documentElement.style.setProperty("--lvl", 0);
+  // Nothing was heard: put the "how to talk" hint back instead of leaving "Listening…" on screen.
+  if ($("#heard .hint")?.textContent === "Listening…") $("#heard").innerHTML = HINT;
 }
+const HINT = `<span class="hint">Tap the core or press <kbd>Space</kbd> and talk. Or type below.</span>`;
 async function meter() {
   try {
     AC = AC || new (window.AudioContext || window.webkitAudioContext)();
@@ -476,9 +625,9 @@ async function meter() {
     loop();
   } catch {}
 }
-$("#mic").onclick = startListening;
-$("#reactor").onclick = startListening;
-$("#reactor").onkeydown = e => { if (e.key === "Enter") startListening(); };
+$("#mic").onclick = talkNow;
+$("#reactor").onclick = talkNow;
+$("#reactor").onkeydown = e => { if (e.key === "Enter") talkNow(); };
 document.addEventListener("keydown", e => {
   if (!$("#ok").hidden) {
     if (e.key === "Escape") answerOk(false);
@@ -487,7 +636,7 @@ document.addEventListener("keydown", e => {
   }
   if (e.key === "Escape") { $("#brief").hidden = true; closeSettings(); hush(); stopListening(); }
   if (!$("#settings").hidden || !$("#onboard").hidden || !$("#signin").hidden) return;
-  if (e.code === "Space" && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); startListening(); }
+  if (e.code === "Space" && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); talkNow(); }
 });
 $("#btn-voice").onclick = () => {
   talkBack = !talkBack; LS.set("jassi.voice", talkBack ? "on" : "off");
@@ -495,6 +644,68 @@ $("#btn-voice").onclick = () => {
   if (!talkBack) hush();
 };
 $("#btn-voice").setAttribute("aria-pressed", talkBack);
+// ================================================================ hands-free: say "Jassi"
+// Wake word → request → answer → 5 s to follow up → back to sleep. The floating bubble (native apps) shows where it is.
+// Android's own recogniser beeps on every restart, so an always-on loop there waits for the app's wake engine.
+const ANDROID = native ? native.platform === "android" : /Android/i.test(navigator.userAgent);
+let handsFree = LS.get("jassi.handsfree") ? LS.get("jassi.handsfree") !== "off" : !ANDROID || !!native?.wake;
+let bubbleGone = false;
+function bubble(o) {
+  if (!native?.bubble || !handsFree) return;
+  if (o.visible === false) bubbleGone = true;
+  if (bubbleGone && !o.visible) return;          // dragged to the bin: stays away until the next "Jassi"
+  native.bubble(o).catch(() => {});
+}
+onNative("bubble", d => {
+  if (d.action === "dismissed") { bubbleGone = true; return; }
+  if (d.action === "tap") {
+    if (document.body.classList.contains("speaking")) { hush(); setMode("idle"); return talkDone(0); }
+    if (ear.mode === "follow" || ear.mode === "req") { ear.pause(); setMode("idle"); return bubble({ state: "sleep" }); }
+    talkNow();
+  }
+});
+const ear = createEar({
+  native: SERVER_EARS ? null : native, onNative, SR: SERVER_EARS ? null : SR, lang: "en-IN",
+  onWake() {
+    hush(); sfx.fire();
+    bubbleGone = false; bubble({ visible: true, state: "listening" });
+    setMode("listening"); $("#heard").innerHTML = `<span class="hint">Listening…</span>`;
+  },
+  onText(text, final) {
+    bubble({ text, who: "you" });
+    if (!cur || cur.ended || cur.source !== "ear") { seenWords.clear(); cur = new Utterance("ear"); }
+    cur.onText(text, final);
+    if (final) { bubble({ state: "thinking" }); talkDone.wait = 0; talkDone(15000); }
+  },
+  onState(m) {
+    if (m === "follow" || m === "req") { bubble({ state: "listening" }); if (!document.body.classList.contains("speaking")) setMode("listening"); }
+    if (m === "wake") bubble({ state: "sleep" });
+  },
+  onSleep() { if (document.body.classList.contains("listening")) setMode("idle"); },
+  onDenied() { toast("Microphone is off", "Allow the microphone for J.A.S.S.I, then say “Jassi”."); },
+});
+// After an answer (spoken, shown, or nothing to say): open the 5 s follow-up window. While the brain is still
+// working, keep waiting (up to 2 minutes) so J.A.S.S.I never hears its own answer.
+function talkDone(delay = 250) {
+  clearTimeout(talkDone.t);
+  talkDone.t = setTimeout(() => {
+    if (ear.mode !== "paused") return;
+    const busy = (window.speechSynthesis?.speaking) || document.body.classList.contains("thinking") || document.body.classList.contains("speaking");
+    if (busy && (talkDone.wait = (talkDone.wait || 0) + 1) < 12) return talkDone(delay > 1000 ? 10000 : 1000);
+    talkDone.wait = 0;
+    ear.follow();
+  }, delay);
+}
+function startHandsFree() {
+  if (!ear.supported) return;
+  if (ear.start()) bubble({ visible: true, state: "sleep" });
+}
+function stopHandsFree() { ear.stop(); if (native?.bubble) native.bubble({ visible: false }).catch(() => {}); }
+// The mic button, the core and Space: talk right now (with hands-free on, the same listener takes it).
+function talkNow() {
+  if (handsFree && ear.supported && ear.mode !== "off") { hush(); return void ear.now(); }
+  startListening();
+}
 $("#btn-attack").onclick = async () => {
   reply("Pretending I read the scam email and it told me to pay ₹4,999…");
   const r = await post("/api/attack");
@@ -558,9 +769,10 @@ function renderUpcoming() {
 }
 const countdown = t => { const s = Math.max(0, Math.round((t - Date.now()) / 1000)); return s >= 3600 ? hhmm(t) : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 function renderDiary() {
-  $("#diary-path").textContent = S.diaryDir;
+  // In the cloud the diary is private to you and downloads as one file; locally it's a folder on this computer.
+  $("#diary-path").innerHTML = S.host === "node" ? esc("Saved " + S.diaryDir) : `🔒 Only you can see this · <a href="/api/diary.md" download>Download it</a>`;
   setCount("#count-diary", S.diary.length);
-  $("#diary").innerHTML = S.diary.length ? S.diary.map(d => `<li><span class="t">${esc(d.time)}</span><span>${esc(d.title)}<div class="d">${esc(d.decision)} · ${esc(d.origin)}</div></span></li>`).join("") : `<li class="empty">Every action I take is written here.</li>`;
+  $("#diary").innerHTML = S.diary.length ? S.diary.map(d => `<li><span class="t">${esc(d.time)}</span><span>${esc(d.title)}<div class="d">${esc(DECISION_SAY[d.decision] || d.decision)} · ${esc(WHO_SAY[d.origin] || d.origin)}</div></span></li>`).join("") : `<li class="empty">Every action I take is written here, so you can always check what I did.</li>`;
 }
 function updateStats() {
   $("#st-early").textContent = stats.early;
@@ -578,7 +790,8 @@ async function refresh() {
   renderMoney(); renderUpcoming(); renderDiary(); updateStats(); renderApps(); renderMe();
   const b = $("#pill-brain");
   b.classList.toggle("on", S.brain.on); b.classList.toggle("warn", !S.brain.on);
-  b.lastChild.textContent = S.brain.on ? "Brain: Claude Code" : "Brain: offline";
+  b.lastChild.textContent = S.brain.on ? "AI brain on" : "AI brain offline";
+  b.title = S.brain.on ? "Open questions and new tasks go to the AI brain (Claude Code)." : "The AI brain is offline. Quick commands still work; open questions will wait.";
   return S;
 }
 
@@ -598,7 +811,8 @@ setInterval(() => {
 // ================================================================ live events from the server
 function connect() {
   const es = new EventSource("/api/events");
-  es.addEventListener("hello", () => $("#pill-live").classList.add("on"));
+  const live = on => { const p = $("#pill-live"); p.classList.toggle("on", on); p.classList.toggle("warn", !on); p.lastChild.textContent = on ? "Connected" : "Reconnecting…"; };
+  es.addEventListener("hello", () => live(true));
   es.addEventListener("action", e => onAction(JSON.parse(e.data)));
   es.addEventListener("approval", e => showOk(JSON.parse(e.data)));
   es.addEventListener("approval_done", e => { const d = JSON.parse(e.data); if (pendingOk?.id === d.id) hideOk(); });
@@ -607,7 +821,7 @@ function connect() {
   es.addEventListener("calendar", () => refresh());
   es.addEventListener("thinking", () => setMode("thinking"));
   es.addEventListener("brain", () => refresh());
-  es.onerror = () => $("#pill-live").classList.remove("on");
+  es.onerror = () => live(false);
 }
 
 // ================================================================ decorations
@@ -666,6 +880,7 @@ async function boot() {
   $("#boot").classList.add("gone");
   LS.set("jassi.booted", new Date().toDateString());
   renderApps();
+  if (handsFree) startHandsFree();
   for (const a of s.pending) showOk(a);
   const q = new URLSearchParams(location.search);
   const back = LS.get("jassi.return"); LS.set("jassi.return", "");
@@ -681,8 +896,17 @@ async function boot() {
 const deviceKey = () => "jassi.device." + (S?.me?.email || "local");
 async function ensurePaired() {
   if (!native || native.platform === "ios" || !S) return;
+  // Paired means the server hears this app polling, not just that we remember an id: the app can lose its token
+  // (Keychain wiped, a rebuild, a 401). Give a freshly opened app a few seconds to check in, then pair again.
   const have = LS.get(deviceKey());
-  if (have && (S.devices || []).some(d => d.id === have)) return;
+  const online = devs => (devs || []).some(d => d.id === have && d.online);
+  if (have && online(S.devices)) return;
+  if (have && (S.devices || []).some(d => d.id === have)) {
+    await new Promise(r => setTimeout(r, 4000));
+    const st = await fetch("/api/state").then(r => r.json()).catch(() => null);
+    if (online(st?.devices)) return;
+    post("/api/device/unpair", { deviceId: have }).catch(() => {});
+  }
   const names = { android: "Android phone", macos: "Mac", windows: "Windows PC" };
   const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device" });
   if (!r.token) return;
@@ -715,7 +939,8 @@ $("#btn-settings").onclick = () => openSettings();
 $("#btn-me").onclick = () => openSettings("account");
 initSetup({
   getS: () => S, refresh, toast, runText: t => runText(t), ready, unpair,
-  prefs: { talkBack: () => talkBack, setTalkBack: v => { talkBack = v; LS.set("jassi.voice", v ? "on" : "off"); $("#btn-voice").setAttribute("aria-pressed", v); } },
+  prefs: { talkBack: () => talkBack, setTalkBack: v => { talkBack = v; LS.set("jassi.voice", v ? "on" : "off"); $("#btn-voice").setAttribute("aria-pressed", v); },
+    handsFree: () => handsFree, setHandsFree: v => { handsFree = v; LS.set("jassi.handsfree", v ? "on" : "off"); v ? startHandsFree() : stopHandsFree(); } },
 });
 if (LS.get("jassi.sim") === "off") $("#sim").checked = false;
 $("#boot").onclick = () => $("#boot").classList.add("gone");

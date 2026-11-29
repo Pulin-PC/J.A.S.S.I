@@ -22,6 +22,32 @@ test("search after opening a site uses that site", () => {
   assert.equal(p.parse("open youtube and search for lofi beats")[1].args.engine, "youtube");
 });
 
+test("'open youtube / yt and type X' opens YouTube and searches it there", () => {
+  for (const said of ["Open youtube and type “tmkoc", "Open yt and type “tmkoc”", "open yt and type tmkoc in the search bar"]) {
+    const [open, search, more] = p.parse(said);
+    assert.equal(open.kind, "open_app"); assert.equal(open.args.app, "youtube");
+    assert.equal(search.kind, "search"); assert.equal(search.args.engine, "youtube"); assert.equal(search.args.q, "tmkoc");
+    assert.equal(more, undefined);
+  }
+  assert.deepEqual(kinds("type hello"), ["ask"]);   // no site to type into: the brain decides
+});
+
+test("'send <text> to <contact>' finds the contact at the end", () => {
+  for (const said of ["open whatsapp and send “hi” to mom", "send hi to Mom on WhatsApp", "send a message saying hi to maa", "whatsapp mom hi"]) {
+    const msg = p.parse(said).find(s => s.kind === "message");
+    assert.ok(msg, said);
+    assert.equal(msg.args.to, "Mom", said); assert.equal(msg.args.text, "hi", said);
+  }
+  assert.equal(p.parse("send good night to riya")[0].args.text, "good night");
+  assert.equal(p.parse("message riya saying I'll come to mom")[0].args.to, "Riya");   // the name up front wins
+  assert.deepEqual(kinds("send hi to bob"), ["unknown"]);   // not a contact: never a made-up recipient
+});
+
+test("any app name becomes open_app; the server looks it up instead of guessing", () => {
+  assert.deepEqual(kinds("open spotfy"), ["open_app"]);   // the server finds it on your device or says it can't: no guess
+  assert.deepEqual(kinds("open notion and type meeting notes"), ["open_app", "ask"]);
+});
+
 test("a site name that is a prefix of a locked app does not fire early", () => {
   assert.equal(p.parse("open google")[0].early, false);
 });
@@ -34,6 +60,17 @@ test("messages find the contact and the text", () => {
 test("payments parse both word orders", () => {
   assert.deepEqual(p.parse("pay 6200 to Ravi for rent")[0].args, { to: "Ravi", amount: 6200, note: "rent" });
   assert.equal(p.parse("pay Rahul 250")[0].args.amount, 250);
+});
+
+test("payments understand 5k, thousand, lakh and a trailing full stop", () => {
+  const amt = t => { const s = p.parse(t)[0]; return s.kind === "pay" ? [s.args.to, s.args.amount] : s.kind; };
+  assert.deepEqual(amt("pay 5k to riya"), ["riya", 5000]);
+  assert.deepEqual(amt("transfer 10k to Riya"), ["Riya", 10000]);
+  assert.deepEqual(amt("pay 2.5k to Ravi"), ["Ravi", 2500]);
+  assert.deepEqual(amt("pay 6 thousand to riya"), ["riya", 6000]);
+  assert.deepEqual(amt("Pay Riya ₹6000."), ["Riya", 6000]);
+  assert.deepEqual(amt("pay riya 1 lakh"), ["riya", 100000]);
+  assert.deepEqual(amt("send ₹6,000 to riya."), ["riya", 6000]);
 });
 
 test("guard: money rules", () => {
@@ -89,4 +126,20 @@ test("business brief numbers: pace, orders + AOV, gross margin, complaints/retur
   const first = businessMetrics({ monthly_target: 1500000, daily }, new Date("2026-11-01T06:00:00Z"));
   assert.equal(first.pace.elapsed, 0);
   assert.equal(first.pace.need_per_day, 50000);
+});
+
+test("messages in another app never become WhatsApp; a leftover surname is not a message", () => {
+  const q = new Parser([{ name: "Aditi", aliases: [] }, { name: "Mom", aliases: ["maa"] }], []);
+  const k = t => q.parse(t).map(s => s.kind);
+  assert.deepEqual(k("msg aditi sinha on instagram"), ["unknown"]);
+  assert.deepEqual(k("message aditi on telegram saying hi"), ["unknown"]);
+  assert.deepEqual(k("msg aditi sinha"), ["unknown"]);
+  assert.deepEqual(q.parse("text mom hi")[0].args, { to: "Mom", text: "hi" });
+  assert.deepEqual(q.parse("message aditi on whatsapp saying see you at 5")[0].args, { to: "Aditi", text: "see you at 5" });
+});
+
+test("'open' only acts on its own when it's a plain app or site name; anything more goes to the brain", () => {
+  assert.deepEqual(kinds("open aditi sinha’s instagram chat"), ["unknown"]);
+  assert.deepEqual(kinds("open my reels on insta"), ["unknown"]);
+  for (const t of ["open google maps", "open visual studio code", "open chrome", "open instagram.com/direct/inbox"]) assert.deepEqual(kinds(t), ["open_app"], t);
 });

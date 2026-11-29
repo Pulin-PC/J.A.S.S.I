@@ -46,15 +46,19 @@ export function listDevices() {
   const seen = rt.deviceHub?.seen || new Map();
   return Object.values(rt.state.devices || {}).map(d => ({ id: d.id, platform: d.platform, name: d.name, online: Date.now() - (seen.get(d.id) || 0) < ONLINE_MS }));
 }
-function onlineDevice() {
+function onlineDevice(platform = "", device = "") {
   const hub = rt.deviceHub;
   let best = null;
   for (const d of Object.values(rt.state.devices || {})) {
+    if (device && d.id !== device) continue;             // a local app lives on one device
+    if (platform && d.platform !== platform) continue;
     const at = hub.seen.get(d.id) || 0;
     if (Date.now() - at < ONLINE_MS && (!best || at > best.at)) best = { id: d.id, at };
   }
   return best;
 }
+
+export const isOnline = (platform = "", device = "") => !!(rt.deviceHub && onlineDevice(platform, device));
 
 // ---------------------------------------------------------------- the device's side
 export async function nextOp(device, waitMs = 0) {
@@ -85,9 +89,9 @@ export function deviceResult(device, { id, ok, data, error } = {}) {
 }
 
 // ---------------------------------------------------------------- the brain's side
-export function deviceOp(op, args = {}, timeoutMs = 20000) {
+export function deviceOp(op, args = {}, timeoutMs = 20000, { platform = "", device = "" } = {}) {
   const hub = rt.deviceHub;
-  const dev = onlineDevice();
+  const dev = onlineDevice(platform, device);
   if (!dev) return Promise.resolve({ ok: false, error: "offline" });
   const id = "op_" + rand(9);
   return new Promise(resolve => {
@@ -98,6 +102,38 @@ export function deviceOp(op, args = {}, timeoutMs = 20000) {
   });
 }
 
+// ---------------------------------------------------------------- the apps on each device
+// One list per device (a Mac and a phone each keep their own), keyed by device id, or "p:<platform>" when the
+// page doesn't know its device id. The old single `scan` is moved in the first time it's seen.
+export function scans() {
+  const st = rt.state;
+  st.scans ||= {};
+  if (st.scan?.apps) { st.scans["p:" + (st.scan.platform || "unknown")] ||= st.scan; delete st.scan; }
+  for (const k of Object.keys(st.scans)) if (!k.startsWith("p:") && !st.devices?.[k]) delete st.scans[k];   // unpaired
+  return st.scans;
+}
+export function scanKey(deviceId, platform) {
+  return deviceId && rt.state.devices?.[deviceId] ? deviceId : "p:" + (PLATFORMS.includes(platform) ? platform : "unknown");
+}
+export function saveScan(key, scan) { scans()[key] = { ...scan, key }; return scans()[key]; }
+// Every app on every device, newest scan first (the same app on two devices counts once).
+export function allScanned() {
+  const seen = new Set(), out = [];
+  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0)))
+    for (const a of sc.apps || []) if (!seen.has(a.id)) { seen.add(a.id); out.push(a); }
+  return out;
+}
+// The device that has this app, with its scan: the newest one that does.
+export function findScanned(id) {
+  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0))) {
+    const app = (sc.apps || []).find(a => a.id === id);
+    if (app) return { app, scan: sc, key: sc.key };
+  }
+  return null;
+}
+// Where to send an op for a scan key: that exact device, or any device of that platform.
+export const targetFor = key => (String(key || "").startsWith("p:") ? { platform: key.slice(2) } : { device: key });
+
 // Plain words for every way a screen step can fail.
 export const DEVICE_SAY = {
   offline: "I can't reach your device. Open the J.A.S.S.I app on your phone or computer and try again.",
@@ -107,5 +143,15 @@ export const DEVICE_SAY = {
   secure_field: "That's a password box. Please type it yourself.",
   protected_screen: "I'm not allowed to touch that screen. Please do this step yourself.",
   unsupported: "This device can't do that.",
+  stale: "The screen changed before I could do that. I'll look again.",
+  not_found: "That app isn't on your device.",
+  not_opened: "The app didn't open in time.",
+  not_editable: "That isn't a box I can type in.",
+  no_field: "I can't find a box to type in.",
+  not_clickable: "I couldn't tap that.",
+  no_screen: "I can't see the screen right now. Unlock your phone and try again.",
+  no_banner: "I couldn't show the Stop banner, so I didn't touch anything.",
+  bad_args: "I couldn't do that step.",
+  unknown_op: "Update the J.A.S.S.I app on your device to do that.",
 };
 export const deviceSay = e => DEVICE_SAY[e] || "That didn't work on your device.";

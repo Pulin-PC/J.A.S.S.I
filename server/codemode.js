@@ -1,7 +1,7 @@
 // Code Mode: run many tool calls as ONE script, instead of one AI round-trip per call.
 // Every call still goes through the safety guard. The script you see is exactly what runs:
 //   * runPlan   - scripts built from your sentence (buildScript). Works everywhere, including Cloudflare.
-//   * rt.runScript - free-form scripts written by an AI client (Node only: node:vm sandbox, see server/sandbox.js).
+//   * rt.runScript - free-form scripts written by an AI client, in J.A.S.S.I's own isolate (server/sandbox.js, isolate.js).
 import { call, stepToCall } from "./tools.js";
 import { rt } from "./runtime.js";
 

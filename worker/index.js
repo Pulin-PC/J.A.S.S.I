@@ -9,6 +9,12 @@ import { withRt, makeBus, makeApprovals, freshState, today, hhmm, diaryHeader, d
 import { api } from "../server/api.js";
 import { makeDeviceHub, hashToken } from "../server/device.js";
 import { rawEmail } from "../server/mime.js";
+import { runScript } from "../server/sandbox.js";
+import { useEngineVariant } from "../server/isolate.js";
+import { newVariant } from "quickjs-emscripten-core";
+import engineBase from "@jitl/quickjs-wasmfile-release-sync";
+import engineWasm from "../node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm";
+useEngineVariant(newVariant(engineBase, { wasmModule: engineWasm }));   // Code Mode's engine, bundled with the Worker
 import { cookies, setCookie, sign, unsign, randomId, pkce, b64url, googleAuthUrl, googleToken, readIdToken, SCOPES } from "./auth.js";
 
 const enc = new TextEncoder();
@@ -70,7 +76,7 @@ export class JassiHub extends DurableObject {
       brainToken: env.BRAIN_TOKEN || "",
       brainOnline: async () => (await (await dir().fetch("https://dir/brain/status")).json()).on,
       brainAsk: async q => (await dir().fetch("https://dir/brain/ask", { method: "POST", body: JSON.stringify({ ...q, uid: this.me?.sub, role: this.me?.role, name: (this.me?.name || "").split(" ")[0] }) })).json(),
-      runScript: null,      // Workers can't run new code at runtime; Code Mode from your sentence still works
+      runScript,            // Code Mode: AI scripts run in J.A.S.S.I's own isolate (server/isolate.js)
       google: env.GOOGLE_CLIENT_ID ? this.googleApi() : null,
       me: { name: "You", role: "member" },
     };
@@ -304,6 +310,13 @@ async function forward(req, stub, extra = {}) {
   return stub.fetch(new Request(req.url, { method: req.method, headers: h, body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer() }));
 }
 
+function base64(buf) {
+  const u = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 const SECURITY_HEADERS = {
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
   "x-frame-options": "DENY",
@@ -456,6 +469,18 @@ async function route(req, env) {
       if (p === "/api/invites" || p === "/api/invites/toggle") {
         if (session.role !== "owner") return json({ error: "owner only" }, 403);
         return dirOf(env).fetch(new Request("https://dir" + p.replace("/api", ""), { method: req.method, body: req.method === "POST" ? await req.text() : undefined }));
+      }
+      // Speech-to-text for devices whose own engine can't listen (the Windows app). WAV in, words out.
+      if (p === "/api/transcribe" && req.method === "POST") {
+        if (!env.AI) return json({ ok: false, error: "unsupported" }, 501);
+        const audio = await req.arrayBuffer();
+        if (!audio.byteLength || audio.byteLength > 3e6) return json({ ok: false, error: "too_long" }, 413);
+        try {
+          const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: base64(audio), language: "en", initial_prompt: "Jassi" });
+          return json({ ok: true, text: String(out?.text || "").trim() });
+        } catch {
+          return json({ ok: false, error: "failed" }, 502);
+        }
       }
       if (p === "/api/mcpkey") {
         const b = req.method === "POST" ? await req.json().catch(() => ({})) : {};

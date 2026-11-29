@@ -18,7 +18,7 @@ const base = {
   diary() {},        // write one diary entry
   readDiary() { return []; },  // [{file, text}] for recent days
   diaryToday() { return []; },
-  runScript: null,   // free-form Code Mode (Node only)
+  runScript: null,   // free-form Code Mode (server/sandbox.js), set by each host
   google: null,      // real Google Calendar / Gmail (Cloudflare, when connected)
   deviceHub: null,   // makeDeviceHub(): the line to the native apps for screen control (server/device.js)
   me: { name: "You", role: "owner" },
@@ -36,7 +36,7 @@ export const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { timeZone: T
 
 export const DEFAULT_SETTINGS = { apps: {}, autoPayUnder: 5000, dailyCap: 10000 };
 export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], lastOrder: null, orders: [],
-  settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false, brainUsed: { date: today(), count: 0 } });
+  settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false });
 
 // ---------------------------------------------------------------- live event bus
 export function makeBus() {
