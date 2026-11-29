@@ -7,6 +7,7 @@ import { DurableObject } from "cloudflare:workers";
 import demo from "../data/demo.json";
 import { withRt, makeBus, makeApprovals, freshState, today, hhmm, diaryHeader, diaryEntry, parseDiary } from "../server/runtime.js";
 import { api } from "../server/api.js";
+import { record, KEEP_DAYS, KEEP_ROWS } from "../server/eventlog.js";
 import { makeDeviceHub, hashToken } from "../server/device.js";
 import { rawEmail } from "../server/mime.js";
 import { runScript } from "../server/sandbox.js";
@@ -68,8 +69,22 @@ export class JassiHub extends DurableObject {
         diaryDays.set(day, text);
         ctx.storage.put("diary:" + day, text);
         bus.emit("diary", item);
+        record([{ kind: "action", ...entry }]);
         return item;
       },
+      // The event log (server/eventlog.js), in this person's own SQLite. Old rows are trimmed as new ones come in.
+      logAdd: list => {
+        const sql = this.sql();
+        for (const e of list) sql.exec("INSERT INTO log (ts, kind, turn, data) VALUES (?, ?, ?, ?)", e.ts, e.kind, e.turn, JSON.stringify(e.data));
+        if ((this.logWrites = (this.logWrites || 0) + list.length) >= 200) {
+          this.logWrites = 0;
+          sql.exec("DELETE FROM log WHERE ts < ?", Date.now() - KEEP_DAYS * DAY);
+          sql.exec("DELETE FROM log WHERE id <= (SELECT id FROM log ORDER BY id DESC LIMIT 1 OFFSET ?)", KEEP_ROWS);
+        }
+      },
+      logRead: ({ limit = 200 } = {}) => this.sql().exec("SELECT ts, kind, turn, data FROM log ORDER BY id DESC LIMIT ?", limit).toArray()
+        .map(r => ({ ts: r.ts, kind: r.kind, turn: r.turn, data: JSON.parse(r.data || "{}") })),
+      logClear: () => { this.sql().exec("DELETE FROM log"); },
       readDiary: (days = 7) => [...diaryDays.keys()].sort().slice(-days).map(d => ({ file: d + ".md", text: diaryDays.get(d) })),
       diaryToday: () => parseDiary(diaryDays.get(today())),
       diaryLabel: "kept in your private Cloudflare space · download: /api/diary.md",
@@ -81,6 +96,17 @@ export class JassiHub extends DurableObject {
       google: env.GOOGLE_CLIENT_ID ? this.googleApi() : null,
       me: { name: "You", role: "member" },
     };
+  }
+
+  // The log table, made the first time it is needed.
+  sql() {
+    const sql = this.ctx.storage.sql;
+    if (!this.logReady) {
+      sql.exec("CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL, turn TEXT, data TEXT)");
+      sql.exec("CREATE INDEX IF NOT EXISTS log_ts ON log (ts)");
+      this.logReady = true;
+    }
+    return sql;
   }
 
   // ---------------------------------------------------------------- real Google Calendar + Gmail

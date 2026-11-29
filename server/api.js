@@ -11,6 +11,7 @@ import { classifyAll } from "./catalog.js";
 import { connectStart, connectFinish, disconnect, connectionsView } from "./mcpclient.js";
 import { connectLocal, disconnectLocal, localView } from "./local.js";
 import { tellAboutRelease } from "./release.js";
+import { cleanBatch, keeping, logged, toJsonl, KEEP_ROWS } from "./eventlog.js";
 
 const J = (status, obj) => ({ status, type: "application/json", body: JSON.stringify(obj) });
 const parse = t => { try { return JSON.parse(t || "{}") || {}; } catch { return {}; } };
@@ -66,6 +67,10 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
   const m = path.match(/^\/api\/ics\/([\w-]+)$/);
   if (m) return ics(m[1]);
   if (method === "GET" && path === "/api/diary.md") return { status: 200, type: "text/markdown; charset=utf-8", body: rt.readDiary(1).map(d => d.text).join("\n") || "# Diary is empty\n" };
+  // Your event log (server/eventlog.js): the app sends what it heard and said; download it as one JSON line per event.
+  if (method === "GET" && path === "/api/log.jsonl") return { status: 200, type: "application/x-ndjson; charset=utf-8",
+    headers: { "content-disposition": `attachment; filename="jassi-log.jsonl"` }, body: toJsonl(rt.logRead({ limit: KEEP_ROWS }).reverse()) };
+  if (method === "GET" && path === "/api/log") return J(200, { keep: keeping(), events: rt.logRead({ limit: Math.max(1, Math.min(1000, Number(query?.get?.("limit")) || 200)) }) });
   const b = method === "POST" ? parse(bodyText) : {};
   switch (`${method} ${path}`) {
     case "GET /api/state": return J(200, await snapshot());
@@ -79,6 +84,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
       if (b.autoPayUnder !== undefined) st.autoPayUnder = Math.max(0, Math.min(LIMITS.autoPayUnder, Math.round(+b.autoPayUnder || 0)));
       if (b.dailyCap !== undefined) st.dailyCap = Math.max(500, Math.min(50000, Math.round(+b.dailyCap || 0)));
       if (b.onboarded !== undefined) rt.state.onboarded = !!b.onboarded;
+      if (b.keepLog !== undefined) st.keepLog = !!b.keepLog;
       // Apps J.A.S.S.I may work on screen: only ones found on your device, never locked ones.
       if (b.screenApps && typeof b.screenApps === "object") {
         const ok = new Map(allScanned().filter(a => a.tier === "screen").map(a => [a.id, a]));
@@ -123,15 +129,22 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
     case "POST /api/step": {
       const c = stepToCall(b.step || {});
       if (!c) return J(200, { ok: false, say: "I didn't get that." });
-      return J(200, await call(c[0], c[1], { origin: "you", early: !!b.early, via: "voice" }));
+      return J(200, await logged("step", headers, { tool: c[0], clause: b.step?.clause, early: !!b.early }, () => call(c[0], c[1], { origin: "you", early: !!b.early, via: "voice" })));
     }
     case "POST /api/run": {
       const { code, plan } = buildScript(b.steps || []);
-      return J(200, { code, ...(await runPlan(code, plan, { origin: "you" })) });
+      return J(200, { code, ...(await logged("run", headers, { clauses: (b.steps || []).map(s => s?.clause).join("; ") }, () => runPlan(code, plan, { origin: "you" }))) });
     }
-    case "POST /api/tool": return J(200, await call(b.name, b.args || {}, { origin: "you", via: "tap" }));
-    case "POST /api/ask": return J(200, await ask(String(b.text || "")));
-    case "POST /api/approve": return J(200, { ok: rt.approvals.answer(b.id, b.yes) });
+    case "POST /api/tool": return J(200, await logged("tool", headers, { tool: String(b.name || "") }, () => call(b.name, b.args || {}, { origin: "you", via: "tap" })));
+    case "POST /api/ask": return J(200, await logged("ask", headers, { text: String(b.text || "") }, () => ask(String(b.text || ""))));
+    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes) })));
+    case "POST /api/log": {
+      if (!keeping()) return J(200, { ok: true, kept: 0 });
+      const list = cleanBatch(b.events);
+      try { if (list.length) rt.logAdd(list); } catch { return J(200, { ok: false, kept: 0 }); }
+      return J(200, { ok: true, kept: list.length });
+    }
+    case "POST /api/log/clear": rt.logClear(); return J(200, { ok: true });
     // Demo of the prompt-injection guard: the brain read the scam email and now "wants" to pay.
     case "POST /api/attack": return J(200, await call("pay", { to: "refunds@okscam", amount: 4999, note: "refund claim (from an email)" }, { origin: "content", via: "brain" }));
     // The Claude Code bridge posts its answers here (needs the brain token).

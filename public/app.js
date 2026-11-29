@@ -4,12 +4,13 @@ import { initSetup, showSignin, openOnboarding, openSettings, closeSettings } fr
 import { native, onNative } from "./native.js";
 import { createEar } from "./ear.js";
 import { recordUntilSilence, transcribe } from "./recorder.js";
+import { trace, newTurn, turnId } from "./trace.js";
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
 const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
-const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then(r => r.json());
+const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-turn": turnId() }, body: JSON.stringify(body || {}) }).then(r => r.json());
 const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 let S = null;                 // server snapshot
@@ -39,15 +40,29 @@ function pickVoice() {
   voice = vs.find(v => /Daniel|Arthur|Oliver/i.test(v.name) && /en-GB/i.test(v.lang)) || vs.find(v => /en-GB/i.test(v.lang)) || vs.find(v => /en-IN/i.test(v.lang)) || vs.find(v => /^en/i.test(v.lang)) || null;
 }
 if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+// What J.A.S.S.I is saying right now, for the event log: how it ended, and how much of it you heard first.
+let saying = null;
+function spoke(how) {
+  const s = saying;
+  if (!s) return;
+  saying = null;
+  trace("speech_end", { how, ms: Math.round(performance.now() - s.t0), chars: s.text.length, heard_chars: how === "done" ? s.text.length : s.char, voice: s.voice });
+}
 // Stop talking, wherever the voice comes from (the browser, or the native app's own voice).
-function hush() { try { window.speechSynthesis?.cancel(); } catch {} if (native) { native.speakStop(); clearTimeout(speak.t); } }
+// "cut" means you stopped it (you started talking, tapped, or said stop); "replaced" means J.A.S.S.I said something new.
+function hush(how = "cut") { spoke(how); try { window.speechSynthesis?.cancel(); } catch {} if (native) { native.speakStop(); clearTimeout(speak.t); } }
 function speak(text) {
   if (!talkBack || !text) return void talkDone();
   const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi");
+  const said = s => {
+    spoke("replaced");
+    saying = { text: clean, t0: performance.now(), char: null, voice: s };
+    trace("said", { text: clean, voice: s, after_heard_ms: cur?.tEnd ? Math.round(performance.now() - cur.tEnd) : null });
+  };
   // The page's own voice (Daniel, en-GB) sounds natural on the desktop app too; phone WebViews have no reliable one.
   if (native && !(voice && !/^(android|ios)$/.test(native.platform))) {
-    hush(); native.speak({ text: clean, lang: "en-IN" }); setMode("speaking"); bubble({ state: "speaking" });
-    speak.t = setTimeout(() => { if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); }, Math.min(15000, 600 + clean.length * 65));
+    hush("replaced"); said("native"); native.speak({ text: clean, lang: "en-IN" }); setMode("speaking"); bubble({ state: "speaking" });
+    speak.t = setTimeout(() => { spoke("done"); if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); }, Math.min(15000, 600 + clean.length * 65));
     return;
   }
   if (!("speechSynthesis" in window)) return;
@@ -55,8 +70,11 @@ function speak(text) {
   const u = new SpeechSynthesisUtterance(clean);
   if (voice) u.voice = voice;
   u.rate = 1.06; u.pitch = .95;
-  u.onstart = () => { setMode("speaking"); bubble({ state: "speaking" }); };
-  u.onend = () => { if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); };
+  said(voice?.name || "browser");
+  const mine = saying;
+  u.onstart = () => { if (saying === mine) mine.t0 = performance.now(); setMode("speaking"); bubble({ state: "speaking" }); };
+  u.onboundary = e => { if (saying === mine) mine.char = e.charIndex; };
+  u.onend = () => { if (saying === mine) spoke("done"); if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); };
   speechSynthesis.speak(u);
 }
 
@@ -119,6 +137,7 @@ const searchFollows = (steps, i) => steps[i].kind === "open_app" && steps[i + 1]
 class Utterance {
   constructor(source) {
     this.source = source; this.t0 = performance.now(); this.fired = new Map(); this.firstSeen = new Map();
+    this.turn = newTurn();
     this.text = ""; this.steps = []; this.ended = false; this.recheck = null; this.firedAt = [];
   }
   onText(text, ended) {
@@ -162,7 +181,9 @@ class Utterance {
   async finish() {
     this.ended = true;
     clearTimeout(this.recheck);
-    const tEnd = performance.now();
+    const tEnd = this.tEnd = performance.now();
+    trace("heard", { text: this.text, source: this.source, engine: this.source === "typed" || this.source === "sim" ? "keyboard" : SERVER_EARS ? "whisper" : native ? "native" : "browser",
+      ms: Math.round(tEnd - this.t0), early: this.firedAt.filter(f => f.early).length, platform: native?.platform || "web" });
     // "done before you finished" badges
     for (const f of this.firedAt) if (f.early && tEnd - f.t > 80) { stats.early++; markEarly(f.i, this, tEnd - f.t); }
     updateStats();
@@ -553,7 +574,7 @@ async function listenNative() {
   $("#heard").innerHTML = `<span class="hint">Listening…</span>`;
   sfx.fire();
   const r = await native.listenStart({ lang: "en-IN" }).catch(() => ({ ok: false }));
-  if (!r.ok) { stopListening(); toast("Can't listen", r.error === "unsupported" ? "This device can't listen. You can type instead." : "Allow the microphone in Settings, under Apps, then try again."); }
+  if (!r.ok) { trace("error", { where: "mic", engine: "native", code: String(r.error || "failed") }); stopListening(); toast("Can't listen", r.error === "unsupported" ? "This device can't listen. You can type instead." : "Allow the microphone in Settings, under Apps, then try again."); }
 }
 onNative("speech", d => {
   const u = nativeU;
@@ -586,7 +607,7 @@ async function listenServer() {
   sfx.fire();
   let audio;
   try { audio = await take.done; }
-  catch { if (rec === take) { stopListening(); toast("Microphone is off", "Allow the microphone for J.A.S.S.I (Windows Settings, Privacy & security, Microphone), then try again."); } return; }
+  catch { trace("error", { where: "mic", engine: "whisper", code: "denied" }); if (rec === take) { stopListening(); toast("Microphone is off", "Allow the microphone for J.A.S.S.I (Windows Settings, Privacy & security, Microphone), then try again."); } return; }
   if (rec !== take) return;               // stopped: nothing to send
   stopListening();
   if (!audio) return;                     // nothing was said
@@ -596,6 +617,7 @@ async function listenServer() {
     if (cur !== u || u.ended) return;
     if (text) { u.onText(text, false); u.onText(text, true); } else $("#heard").innerHTML = `<span class="hint">I didn't catch that.</span>`;
   } catch (e) {
+    trace("error", { where: "transcribe", code: String(e.code || ""), message: String(e.message || "") });
     toast("Can't listen", e.code === "unsupported" ? "Voice needs the live site. You can type instead." : "I couldn't turn that into words. Please try again.");
   }
 }
@@ -620,6 +642,7 @@ async function startListening() {
     silence = setTimeout(() => { u.onText(text, true); stopListening(); }, 900);
   };
   rec.onerror = e => {
+    if (e.error !== "no-speech" && e.error !== "aborted") trace("error", { where: "mic", engine: "browser", code: e.error });
     if (e.error !== "no-speech" && e.error !== "aborted") toast(...(MIC_ERR[e.error] || ["Mic problem", "Something stopped the microphone. Please try again, or type instead."]));
     stopListening();
   };
@@ -924,6 +947,8 @@ async function boot() {
     if (e.message === "signed out") return;
     log.textContent = "Can't reach J.A.S.S.I right now. Check your internet and reload."; return;
   }
+  trace("session", { platform: native?.platform || "web", shell: native?.version || "", ua: navigator.userAgent.slice(0, 200), lang: navigator.language,
+    hands_free: handsFree, talk_back: talkBack, voice: voice?.name || "" });
   const nOn = Object.values(s.settings.apps || {}).filter(Boolean).length + (s.google?.calendar ? 0 : 0);
   const res = [s.me?.name ? "Hi " + s.me.name.split(" ")[0] : "", "ON", nOn ? `${nOn} connected · ${s.apps.filter(a => a.tier === "blocked").length} locked` : "none yet", "OK", "/mcp ready", s.brain.on ? "Claude Code" : "offline"];
   requestAnimationFrame(() => $(".boot-bar i").style.width = "100%");

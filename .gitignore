@@ -5,3 +5,4 @@ data/diary/
 .DS_Store
 .wrangler/
 .dev.vars
+data/log/

@@ -4,11 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { rt, today, freshState, makeBus, makeApprovals, diaryHeader, diaryEntry, parseDiary } from "./runtime.js";
 import { makeDeviceHub } from "./device.js";
+import { record, KEEP_DAYS } from "./eventlog.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DATA = path.join(ROOT, "data");
 export const DIARY_DIR = process.env.JASSI_DIARY || path.join(DATA, "diary");
 const STATE_FILE = path.join(DATA, "state.json");
+export const LOG_DIR = process.env.JASSI_LOG || path.join(DATA, "log");
 
 export const demo = JSON.parse(fs.readFileSync(path.join(DATA, "demo.json"), "utf8"));
 export const state = (() => {
@@ -37,6 +39,7 @@ export function diary(entry) {
   const { md, item } = diaryEntry(entry);
   fs.appendFileSync(file, md);
   _bus.emit("diary", item);
+  record([{ kind: "action", ...entry }]);
   return item;
 }
 export function readDiary(days = 7) {
@@ -49,6 +52,27 @@ export function diaryToday() {
   return fs.existsSync(file) ? parseDiary(fs.readFileSync(file, "utf8")) : [];
 }
 
-Object.assign(rt, { demo, state, save, spentToday, addSpent, approvals, bus: _bus, diary, readDiary, diaryToday, deviceHub: makeDeviceHub(),
+// The event log (server/eventlog.js): one JSON line per event, one file per day; days past KEEP_DAYS are dropped.
+const logFiles = () => fs.existsSync(LOG_DIR) ? fs.readdirSync(LOG_DIR).filter(f => /^\d{4}-\d\d-\d\d\.jsonl$/.test(f)).sort() : [];
+export function logAdd(list) {
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  fs.appendFileSync(path.join(LOG_DIR, `${today()}.jsonl`), list.map(e => JSON.stringify(e)).join("\n") + "\n");
+}
+export function logRead({ limit = 200 } = {}) {
+  const out = [];
+  for (const f of logFiles().reverse()) {
+    const lines = fs.readFileSync(path.join(LOG_DIR, f), "utf8").split("\n").filter(Boolean);
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) { try { out.push(JSON.parse(lines[i])); } catch {} }
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+export function logClear() { for (const f of logFiles()) fs.rmSync(path.join(LOG_DIR, f), { force: true }); }
+{
+  const oldest = new Date(Date.now() - KEEP_DAYS * 86400e3).toLocaleDateString("en-CA");
+  for (const f of logFiles()) if (f.slice(0, 10) < oldest) fs.rmSync(path.join(LOG_DIR, f), { force: true });
+}
+
+Object.assign(rt, { demo, state, save, spentToday, addSpent, approvals, bus: _bus, diary, readDiary, diaryToday, logAdd, logRead, logClear, deviceHub: makeDeviceHub(),
   diaryLabel: "on this device · " + path.relative(ROOT, DIARY_DIR), host: "node",
   me: { name: demo.user.name, role: "owner", local: true } });
