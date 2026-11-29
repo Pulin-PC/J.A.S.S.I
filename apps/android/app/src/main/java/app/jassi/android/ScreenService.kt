@@ -1,6 +1,16 @@
 package app.jassi.android
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.app.SearchManager
+import android.content.ActivityNotFoundException
+import android.graphics.Path
+import android.media.AudioManager
+import android.net.Uri
+import android.provider.MediaStore
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityWindowInfo
+import java.util.concurrent.CountDownLatch
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
@@ -48,12 +58,14 @@ class ScreenService : AccessibilityService() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var banner: Banner
     private var lastNodes: List<AccessibilityNodeInfo> = emptyList()   // worker thread only; in memory until the next read, never written anywhere
+    private var lastSigs: List<String> = emptyList()                   // who each of those was, so a tap never lands on a recycled row
     private var lastApp: String? = null                                // the app the last read looked at; actions only ever go there
 
     @Volatile private var lastChange = 0L
     @Volatile private var running: Future<JSONObject>? = null
     @Volatile private var tookOverAt = -LINGER_MS   // when the user last stopped us or touched the screen
     @Volatile private var webKnows = true
+    @Volatile private var injectingUntil = 0L   // our own gesture is on the screen until then: the banner must not take it for the user's finger
 
     private val hideBanner = Runnable { banner.hide() }
 
@@ -63,7 +75,9 @@ class ScreenService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
-        banner = Banner(this, onStop = { stoppedByUser(pressedStop = true) }, onScreenTouched = { stoppedByUser(pressedStop = false) })
+        banner = Banner(this, onStop = { stoppedByUser(pressedStop = true) }, onScreenTouched = {
+            if (SystemClock.uptimeMillis() > injectingUntil) stoppedByUser(pressedStop = false)
+        })
         instance = this
         DeviceChannel.refresh(this)
     }
@@ -100,7 +114,9 @@ class ScreenService : AccessibilityService() {
 
     /** Runs one op from the device channel and returns `{ ok, data? , error? }`. Blocks the channel thread. */
     fun run(op: String, args: JSONObject): JSONObject {
-        if (SystemClock.uptimeMillis() - tookOverAt < LINGER_MS) {
+        // "pause", "volume down", "open YouTube" are new commands from the user, not the next step of a job they just stopped.
+        val direct = op == "media" || op == "volume" || op == "open_app" || op == "open_url" || op == "play_search" || op == "list_apps"
+        if (!direct && SystemClock.uptimeMillis() - tookOverAt < LINGER_MS) {
             trace("$op refused: the user took over")
             tellWebStopped()
             return failure("stopped")
@@ -172,6 +188,10 @@ class ScreenService : AccessibilityService() {
         "screen_act" -> act(args)
         "open_app" -> openApp(args.optString("id"))
         "list_apps" -> success(Apps.json(this))
+        "open_url" -> openUrl(args.optString("url"), args.optString("id"))
+        "play_search" -> playSearch(args.optString("id"), args.optString("q"))
+        "media" -> media(args.optString("key"))
+        "volume" -> volume(args.optString("dir"), args.optInt("level", -1))
         else -> failure("unknown_op")
     }
 
@@ -179,10 +199,21 @@ class ScreenService : AccessibilityService() {
         val id = packageName.lowercase()
     }
 
+    /**
+     * The app the user is looking at: the active app window. Overlays (the bubble, the banner, other apps' chat heads)
+     * and the keyboard are never it. Falls back to the active window when the system gives no window list.
+     */
     private fun front(): Front? {
-        val root = rootInActiveWindow ?: return null
+        val root = try {
+            val apps = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            (apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: apps.firstOrNull())?.root
+        } catch (_: Exception) {
+            null
+        } ?: rootInActiveWindow ?: return null
         return Front(root, root.packageName?.toString() ?: return null)
     }
+
+    private fun hasWindow(): Boolean = try { windows.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive } } catch (_: Exception) { false }
 
     /** "blocked_app", "protected_screen", or null when the app in front may be read and used. */
     private fun refusal(appId: String): String? {
@@ -193,8 +224,10 @@ class ScreenService : AccessibilityService() {
 
     private fun read(): JSONObject {
         lastNodes = emptyList()
+        lastSigs = emptyList()
         lastApp = null
-        val front = front() ?: return failure("no_screen")
+        // A window is up but the system won't let us see into it (a permission prompt, a secure dialog): the user's step.
+        val front = front() ?: return failure(if (hasWindow()) "protected_screen" else "no_screen")
         val data = JSONObject().put("app", JSONObject().put("id", front.id).put("name", Apps.name(this, front.packageName)))
         when (refusal(front.id)) {
             null -> {}
@@ -202,20 +235,23 @@ class ScreenService : AccessibilityService() {
             else -> return success(data.put("nodes", JSONArray()).put("protected", true))
         }
         val kept = ArrayList<AccessibilityNodeInfo>()
+        val sigs = ArrayList<String>()
         val nodes = JSONArray()
         val todo = ArrayDeque<AccessibilityNodeInfo>().apply { add(front.root) }
         var visited = 0
         while (todo.isNotEmpty() && kept.size < Nodes.MAX_NODES && visited++ < 4000) {
             val node = todo.removeLast()
-            val raw = raw(node)
+            val raw = named(node)
             if (!raw.visible) continue
             if (Nodes.keep(raw)) {
                 nodes.put(Nodes.toJson(kept.size, raw))
                 kept.add(node)
+                sigs.add(Nodes.signature(raw))
             }
             for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let { todo.add(it) }
         }
         lastNodes = kept
+        lastSigs = sigs
         lastApp = front.id
         return success(data.put("nodes", nodes))
     }
@@ -240,8 +276,26 @@ class ScreenService : AccessibilityService() {
         )
     }
 
+    /** [raw], plus the words inside a tappable row or card that has no name of its own. */
+    private fun named(node: AccessibilityNodeInfo): RawNode {
+        val r = raw(node)
+        if (!r.clickable || !r.text.isNullOrBlank() || !r.description.isNullOrBlank()) return r
+        val words = ArrayList<String>()
+        val todo = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        for (i in 0 until node.childCount) node.getChild(i)?.let { todo.add(it to 1) }
+        var seen = 0
+        while (todo.isNotEmpty() && words.size < 6 && seen++ < 40) {
+            val (c, depth) = todo.removeFirst()
+            if (!c.isVisibleToUser || c.isPassword) continue
+            val w = (if (c.isShowingHintText) null else c.text?.toString())?.takeIf { it.isNotBlank() } ?: c.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+            if (w != null && !(c.isEditable && Nodes.isSecure(raw(c)))) words.add(w.trim())
+            if (depth < 4) for (i in 0 until c.childCount) c.getChild(i)?.let { todo.add(it to depth + 1) }
+        }
+        return if (words.isEmpty()) r else r.copy(childText = words.joinToString(" · ").take(Nodes.MAX_TEXT))
+    }
+
     private fun act(args: JSONObject): JSONObject {
-        var front = front() ?: return failure("no_screen")
+        var front = front() ?: return failure(if (hasWindow()) "protected_screen" else "no_screen")
         // The user came back to J.A.S.S.I to tap "Yes, do it": step out of the way and carry on where we were looking.
         if (front.id == packageName.lowercase() && lastApp != null) front = stepAside() ?: return failure("stale")
         refusal(front.id)?.let { return failure(it) }
@@ -289,28 +343,95 @@ class ScreenService : AccessibilityService() {
 
     /** Node `n` from the last read, if it is still on screen and still belongs to the app in front. */
     private fun node(args: JSONObject, front: Front): AccessibilityNodeInfo? {
-        val node = lastNodes.getOrNull(args.optInt("n", -1)) ?: return null
-        return node.takeIf { it.refresh() && it.packageName?.toString() == front.packageName }
+        val i = args.optInt("n", -1)
+        val node = lastNodes.getOrNull(i) ?: return null
+        if (!node.refresh() || node.packageName?.toString() != front.packageName) return null
+        return node.takeIf { Nodes.signature(named(it)) == lastSigs.getOrNull(i) }   // still the thing that was read, not a recycled view
     }
 
     private fun tap(args: JSONObject, front: Front): String? {
-        var target: AccessibilityNodeInfo? = node(args, front) ?: return "stale"
-        repeat(8) {
-            val t = target ?: return "not_clickable"
-            if (t.isClickable) return if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) null else "failed"
-            target = t.parent
+        val target = node(args, front) ?: return "stale"
+        return press(target)
+    }
+
+    /**
+     * Taps a node the way the app expects. Marked tappable: the click action. Not marked (React Native, Compose and
+     * Flutter apps often aren't: Instagram, Spotify, Blinkit): a real tap where a finger would go. Last, the nearest tappable parent.
+     */
+    private fun press(t: AccessibilityNodeInfo): String? {
+        if (t.isClickable && t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return null
+        if (tapAt(t)) return null
+        var p = t.parent
+        repeat(6) {
+            val q = p ?: return "not_clickable"
+            if (q.isClickable) return if (q.performAction(AccessibilityNodeInfo.ACTION_CLICK)) null else "failed"
+            p = q.parent
         }
         return "not_clickable"
     }
 
+    /** A finger tap at the middle of the part of the node that is on screen. Never on top of the Stop banner. */
+    private fun tapAt(node: AccessibilityNodeInfo): Boolean {
+        val box = Rect().also { node.getBoundsInScreen(it) }
+        val screen = Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        if (!box.intersect(screen) || box.isEmpty) return false
+        val x = box.exactCenterX(); val y = box.exactCenterY()
+        bannerBox()?.let { if (it.contains(x.toInt(), y.toInt())) return false }
+        return gesture(Path().apply { moveTo(x, y) }, 60)
+    }
+
+    private fun bannerBox(): Rect? {
+        val task = FutureTask { banner.bounds() }.also { main.post(it) }
+        return try { task.get(1, TimeUnit.SECONDS) } catch (_: Exception) { null }
+    }
+
+    /** Runs one gesture and waits for it to finish. Our own touches are not mistaken for the user taking over. */
+    private fun gesture(path: Path, ms: Long): Boolean {
+        val stroke = GestureDescription.StrokeDescription(path, 0, ms)
+        val done = CountDownLatch(1)
+        var ok = false
+        injectingUntil = SystemClock.uptimeMillis() + ms + 600
+        val sent = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), object : GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) { ok = true; done.countDown() }
+            override fun onCancelled(g: GestureDescription?) { done.countDown() }
+        }, main)
+        if (!sent) return false
+        done.await(ms + 2_000, TimeUnit.MILLISECONDS)   // Stop interrupts this
+        injectingUntil = SystemClock.uptimeMillis() + 300
+        return ok
+    }
+
     private fun type(args: JSONObject, front: Front): String? {
-        val field = (if (args.has("n")) node(args, front) ?: return "stale" else front.root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+        var field = (if (args.has("n")) node(args, front) ?: return "stale" else focusedInput(front))
             ?: return "no_field"
-        if (!field.isEditable) return "not_editable"
+        if (!field.isEditable) {
+            // A search bar that only opens the typing box when tapped (YouTube, Spotify, Blinkit…): tap it, then type in the box that opens.
+            val r = named(field)
+            if (Nodes.isSecure(r) || !Nodes.looksTypeable(r)) return "not_editable"
+            press(field)?.let { return it }
+            settle()
+            val now = front() ?: return "no_screen"
+            if (now.id != lastApp) return "stale"
+            field = focusedInput(now) ?: firstEditable(now.root) ?: return "not_editable"
+        }
         if (Nodes.isSecure(raw(field))) return "secure_field"
         field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)   // so a following Enter or Tab applies to this box
         val text = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, args.optString("text")) }
         return if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) null else "failed"
+    }
+
+    private fun focusedInput(front: Front): AccessibilityNodeInfo? =
+        front.root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.packageName?.toString() == front.packageName }
+
+    private fun firstEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val todo = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        var visited = 0
+        while (todo.isNotEmpty() && visited++ < 4000) {
+            val node = todo.removeFirst()
+            if (node.isEditable && node.isVisibleToUser && !Nodes.isSecure(raw(node))) return node
+            for (i in 0 until node.childCount) node.getChild(i)?.let { todo.add(it) }
+        }
+        return null
     }
 
     private fun enter(front: Front): String? {
@@ -338,11 +459,25 @@ class ScreenService : AccessibilityService() {
         }
         var list: AccessibilityNodeInfo? = if (args.has("n")) node(args, front) ?: return "stale" else firstScrollable(front.root)
         while (list != null && !list.isScrollable) list = list.parent
-        val target = list ?: return "not_scrollable"
+        val target = list ?: return if (swipe(dir)) null else "not_scrollable"
         val forward = dir == "down" || dir == "right"
         val action = if (exact in target.actionList) exact.id
         else if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        return if (target.performAction(action)) null else "cant_scroll"
+        return if (target.performAction(action) || swipe(dir)) null else "cant_scroll"
+    }
+
+    /** A finger swipe across the middle of the screen, for lists that don't say they scroll (reels, feeds, carousels). */
+    private fun swipe(dir: String): Boolean {
+        val w = resources.displayMetrics.widthPixels.toFloat(); val h = resources.displayMetrics.heightPixels.toFloat()
+        val path = Path()
+        when (dir) {   // "down" shows what is further down: the finger moves up
+            "down" -> { path.moveTo(w / 2, h * 0.70f); path.lineTo(w / 2, h * 0.30f) }
+            "up" -> { path.moveTo(w / 2, h * 0.30f); path.lineTo(w / 2, h * 0.70f) }
+            "right" -> { path.moveTo(w * 0.80f, h / 2); path.lineTo(w * 0.20f, h / 2) }
+            "left" -> { path.moveTo(w * 0.20f, h / 2); path.lineTo(w * 0.80f, h / 2) }
+            else -> return false
+        }
+        return gesture(path, 300)
     }
 
     private fun firstScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -363,15 +498,103 @@ class ScreenService : AccessibilityService() {
         if (target.isEmpty()) return failure("bad_args")
         Policy.refusal(target, Vault.blockedApps(this), packageName)?.let { return failure(it) }
         if (!Apps.open(this, target)) return failure("not_found")
+        return if (waitFor(target)) done() else failure("not_opened")
+    }
+
+    /** Waits until [pkg] is the app in front (5 s at most). */
+    private fun waitFor(pkg: String): Boolean {
         val start = SystemClock.uptimeMillis()
         while (SystemClock.uptimeMillis() - start < 5_000) {
             Thread.sleep(100)   // Stop interrupts this
-            if (front()?.id == target) {
+            if (front()?.id == pkg.lowercase()) {
                 settle()
-                return done()
+                return true
             }
         }
-        return failure("not_opened")
+        return false
+    }
+
+    /**
+     * Opens a link straight inside the app that owns it: wa.me in WhatsApp, ig.me/m/… in an Instagram chat,
+     * youtube.com/results in YouTube, blinkit.com in Blinkit. Never a browser, never a locked app, never `intent:` links.
+     */
+    private fun openUrl(url: String, id: String): JSONObject {
+        val uri = try { Uri.parse(url.trim()) } catch (_: Exception) { return failure("bad_args") }
+        val scheme = uri.scheme?.lowercase() ?: return failure("bad_args")
+        if (scheme != "https" && scheme != "http" && scheme !in AppLinks.APP_SCHEMES) return failure("bad_args")
+        val preferred = id.trim().lowercase().takeIf { it.isNotEmpty() }?.let { want -> Apps.list(this).firstOrNull { it.id == want }?.packageName }
+        if (preferred != null) Policy.refusal(preferred, Vault.blockedApps(this), packageName)?.let { return failure(it) }
+        val opened = Links.openInApp(this, uri, preferred) ?: return failure("not_found")
+        val front = waitFor(opened.pkg)
+        return success(JSONObject().put("done", true).put("app", opened.pkg.lowercase()).put("how", opened.how).put("front", front))
+    }
+
+    /** "Play X on Spotify": the music app's own play-from-search, the way voice assistants do it. The top match starts playing. */
+    private fun playSearch(id: String, q: String): JSONObject {
+        val pkg = Apps.list(this).firstOrNull { it.id == id.trim().lowercase() }?.packageName ?: return failure("not_found")
+        Policy.refusal(pkg, Vault.blockedApps(this), packageName)?.let { return failure(it) }
+        if (q.isBlank()) return failure("bad_args")
+        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg)
+            .putExtra(SearchManager.QUERY, q.take(200)).putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { startActivity(intent) } catch (_: ActivityNotFoundException) { return failure("unsupported") } catch (_: SecurityException) { return failure("unsupported") }
+        waitFor(pkg)
+        Thread.sleep(1_200)
+        val audio = getSystemService(AudioManager::class.java)
+        return success(JSONObject().put("done", true).put("playing", audio.isMusicActive))
+    }
+
+    /** Play, pause, next, previous for whatever is playing (Spotify, YouTube Music, podcasts…), like the buttons on headphones. */
+    private fun media(key: String): JSONObject {
+        val code = when (key.lowercase()) {
+            "play", "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "toggle", "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return failure("bad_args")
+        }
+        val audio = getSystemService(AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        Thread.sleep(500)
+        // A player that ignores the media keys (YouTube often does) still pauses when another app takes the sound.
+        if ((code == KeyEvent.KEYCODE_MEDIA_PAUSE || code == KeyEvent.KEYCODE_MEDIA_STOP) && audio.isMusicActive) { takeSound(audio); Thread.sleep(300) }
+        return success(JSONObject().put("done", true).put("playing", audio.isMusicActive))
+    }
+
+    /** Takes the sound for a moment and gives it back: players stop as if a call came in, and stay paused. */
+    private fun takeSound(audio: AudioManager) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val attrs = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        val request = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener { }.build()
+        if (audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            Thread.sleep(400)
+            audio.abandonAudioFocusRequest(request)
+        }
+    }
+
+    /** Media volume: up, down, mute, unmute, or a level from 0 to 100. */
+    private fun volume(dir: String, level: Int): JSONObject {
+        val audio = getSystemService(AudioManager::class.java)
+        val stream = AudioManager.STREAM_MUSIC
+        val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+        try {
+            when (dir.lowercase()) {
+                "up" -> repeat(2) { audio.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI) }
+                "down" -> repeat(2) { audio.adjustStreamVolume(stream, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI) }
+                "mute" -> audio.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                "unmute" -> audio.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                "set" -> if (level in 0..100) audio.setStreamVolume(stream, Math.round(level / 100f * max), AudioManager.FLAG_SHOW_UI) else return failure("bad_args")
+                else -> return failure("bad_args")
+            }
+        } catch (_: SecurityException) {
+            return failure("unsupported")   // Do Not Disturb can refuse volume changes
+        }
+        return success(JSONObject().put("done", true).put("level", Math.round(audio.getStreamVolume(stream) * 100f / max)))
     }
 
     /** Give the screen a moment to finish changing, so the next read sees the result. */

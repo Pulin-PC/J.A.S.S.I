@@ -49,6 +49,12 @@ class Banner(
         }
     }
 
+    /** Where the banner is on screen (main thread), so J.A.S.S.I's own taps never land on Stop. */
+    fun bounds(): android.graphics.Rect? = view?.let { v ->
+        val p = IntArray(2).also { v.getLocationOnScreen(it) }
+        android.graphics.Rect(p[0], p[1], p[0] + v.width, p[1] + v.height)
+    }
+
     fun hide() {
         view?.let { try { windows.removeView(it) } catch (_: Exception) { } }
         view = null

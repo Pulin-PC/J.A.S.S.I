@@ -1,12 +1,13 @@
 package app.jassi.android
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.browser.customtabs.CustomTabsIntent
 
-/** Opens anything that is not the J.A.S.S.I site outside the WebView. */
+/** Opens anything that is not the J.A.S.S.I site outside the WebView: in the app that owns the link when it is installed. */
 object External {
     private val OTHER_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market", "whatsapp")
 
@@ -15,8 +16,13 @@ object External {
         val scheme = uri.scheme?.lowercase() ?: return false
         return try {
             when (scheme) {
-                "http", "https" -> if (!inApp(context, uri)) CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri)
-                in OTHER_SCHEMES -> context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "http", "https" -> if (Links.openInApp(context, uri) == null && !inApp(context, uri)) CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri)
+                in OTHER_SCHEMES -> try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: ActivityNotFoundException) {
+                    // A bare "whatsapp://" has no handler: open the app itself rather than failing over to WhatsApp Web.
+                    if (Links.openInApp(context, uri) == null) throw e
+                }
                 else -> return false
             }
             true

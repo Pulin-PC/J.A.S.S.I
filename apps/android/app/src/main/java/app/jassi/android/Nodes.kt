@@ -22,6 +22,8 @@ data class RawNode(
     val y: Int = 0,
     val w: Int = 1,
     val h: Int = 1,
+    /** Words inside a tappable row or card that has none of its own ("Riya · Hey there"), so it has a name. */
+    val childText: String? = null,
 )
 
 /**
@@ -53,7 +55,7 @@ object Nodes {
     /** Worth sending: on screen, and either says something or can be used. */
     fun keep(node: RawNode): Boolean {
         if (!node.visible || node.w <= 0 || node.h <= 0) return false
-        val says = !node.text.isNullOrBlank() || !node.description.isNullOrBlank() || !node.hint.isNullOrBlank()
+        val says = !node.text.isNullOrBlank() || !node.description.isNullOrBlank() || !node.hint.isNullOrBlank() || !node.childText.isNullOrBlank()
         return says || node.clickable || node.editable || node.scrollable || node.checkable
     }
 
@@ -81,9 +83,21 @@ object Nodes {
         return out
     }
 
+    /**
+     * Who a node is, so a tap goes to the thing that was read and not to a recycled row that now shows something else
+     * (a chat list that scrolled, a mic button that turned into Send). A box's own typing is left out.
+     */
+    fun signature(node: RawNode): String =
+        listOf(node.className, node.viewId, if (node.editable) "" else node.text, node.description, node.childText).joinToString("|") { it.orEmpty() }
+
+    /** Search bars that open a typing box when tapped (YouTube, Spotify, Blinkit…). Only these are tapped before typing. */
+    private val SEARCHY = Regex("""search|find|look for|type|message|write|ask|query|what do you want|enter|reply|comment|caption""", RegexOption.IGNORE_CASE)
+    fun looksTypeable(node: RawNode): Boolean =
+        SEARCHY.containsMatchIn(listOf(node.text, node.description, node.hint, node.childText, node.viewId?.substringAfterLast('/')?.replace('_', ' ')).joinToString(" ") { it.orEmpty() })
+
     fun toJson(n: Int, node: RawNode): JSONObject {
         val secure = isSecure(node)
-        val shown = node.text?.takeIf { it.isNotBlank() } ?: node.description.orEmpty()
+        val shown = node.text?.takeIf { it.isNotBlank() } ?: node.description?.takeIf { it.isNotBlank() } ?: node.childText.orEmpty()
         val o = JSONObject()
             .put("n", n)
             .put("role", role(node))

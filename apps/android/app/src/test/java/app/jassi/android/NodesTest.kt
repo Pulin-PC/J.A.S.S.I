@@ -111,4 +111,29 @@ class NodesTest {
             assertEquals(text, Nodes.redact(text))
         }
     }
+
+    // ── named rows, who a node is, tap-to-type bars ─────────────────────────────────────────
+
+    @Test fun `a tappable row with no name of its own is named by the words inside it`() {
+        val row = RawNode(className = "android.view.ViewGroup", clickable = true, childText = "Riya · Hey there")
+        assertTrue(Nodes.keep(row))
+        assertEquals("Riya · Hey there", Nodes.toJson(0, row).getString("text"))
+        assertEquals("•••", Nodes.toJson(0, RawNode(clickable = true, childText = "4111 1111 1111 1111")).getString("text"))
+    }
+
+    @Test fun `a recycled row or a mic button that became Send is a different node`() {
+        val mic = RawNode(className = "ImageButton", viewId = "com.whatsapp:id/send", description = "Voice message")
+        assertFalse(Nodes.signature(mic) == Nodes.signature(mic.copy(description = "Send")))
+        assertFalse(Nodes.signature(RawNode(clickable = true, childText = "Riya")) == Nodes.signature(RawNode(clickable = true, childText = "Rahul")))
+        val box = RawNode(className = "EditText", editable = true, text = "")
+        assertEquals(Nodes.signature(box), Nodes.signature(box.copy(text = "hi")))   // typing into a box doesn't make it a new box
+    }
+
+    @Test fun `only search and message bars are tapped before typing`() {
+        assertTrue(Nodes.looksTypeable(RawNode(description = "Search")))
+        assertTrue(Nodes.looksTypeable(RawNode(text = "What do you want to listen to?")))
+        assertTrue(Nodes.looksTypeable(RawNode(text = "Search \"milk\"")))
+        assertFalse(Nodes.looksTypeable(RawNode(description = "Send")))
+        assertFalse(Nodes.looksTypeable(RawNode(text = "Place order")))
+    }
 }
