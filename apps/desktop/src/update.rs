@@ -16,6 +16,14 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const EVERY: Duration = Duration::from_secs(6 * 3600);
+// Without a limit the updater waits forever on a stuck connection. Generous, because some networks take over a
+// minute just to reach GitHub; a check that runs out simply tries again at the next open or in 6 hours.
+const CHECK_LIMIT: Duration = Duration::from_secs(120);
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(900);
+
+fn updater(app: &AppHandle, limit: Duration) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
+    app.updater_builder().timeout(limit).build()
+}
 
 #[derive(Default)]
 pub struct Updates {
@@ -43,7 +51,7 @@ async fn tokio_sleep(d: Duration) {
 /// Ask GitHub now. `notify`: also show a system notification (once per version).
 pub async fn check(app: &AppHandle, notify: bool) -> serde_json::Value {
     let current = app.package_info().version.to_string();
-    let found = match app.updater() {
+    let found = match updater(app, CHECK_LIMIT) {
         Ok(u) => u.check().await,
         Err(e) => Err(e),
     };
@@ -86,9 +94,9 @@ pub async fn install(app: &AppHandle) -> serde_json::Value {
 
 async fn install_inner(app: &AppHandle) -> serde_json::Value {
     let taken = app.state::<Updates>().found.lock().unwrap().take();
-    let update = match taken {
+    let mut update = match taken {
         Some(u) => u,
-        None => match app.updater() {
+        None => match updater(app, DOWNLOAD_LIMIT) {
             Ok(u) => match u.check().await {
                 Ok(Some(u)) => u,
                 Ok(None) => return json!({ "ok": false, "error": "none" }),
@@ -97,6 +105,7 @@ async fn install_inner(app: &AppHandle) -> serde_json::Value {
             Err(_) => return json!({ "ok": false, "error": "unreachable" }),
         },
     };
+    update.timeout = Some(DOWNLOAD_LIMIT);   // found by a check (2-minute limit): the download gets longer
     let version = update.version.clone();
     let (a1, a2) = (app.clone(), app.clone());
     let mut done: u64 = 0;
