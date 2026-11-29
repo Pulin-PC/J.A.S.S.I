@@ -304,6 +304,13 @@ async function forward(req, stub, extra = {}) {
   return stub.fetch(new Request(req.url, { method: req.method, headers: h, body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer() }));
 }
 
+function base64(buf) {
+  const u = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 const SECURITY_HEADERS = {
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
   "x-frame-options": "DENY",
@@ -456,6 +463,18 @@ async function route(req, env) {
       if (p === "/api/invites" || p === "/api/invites/toggle") {
         if (session.role !== "owner") return json({ error: "owner only" }, 403);
         return dirOf(env).fetch(new Request("https://dir" + p.replace("/api", ""), { method: req.method, body: req.method === "POST" ? await req.text() : undefined }));
+      }
+      // Speech-to-text for devices whose own engine can't listen (the Windows app). WAV in, words out.
+      if (p === "/api/transcribe" && req.method === "POST") {
+        if (!env.AI) return json({ ok: false, error: "unsupported" }, 501);
+        const audio = await req.arrayBuffer();
+        if (!audio.byteLength || audio.byteLength > 3e6) return json({ ok: false, error: "too_long" }, 413);
+        try {
+          const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: base64(audio), language: "en", initial_prompt: "Jassi" });
+          return json({ ok: true, text: String(out?.text || "").trim() });
+        } catch {
+          return json({ ok: false, error: "failed" }, 502);
+        }
       }
       if (p === "/api/mcpkey") {
         const b = req.method === "POST" ? await req.json().catch(() => ({})) : {};

@@ -3,6 +3,7 @@ import { Parser, STABLE_MS, ENGINES, SITES } from "./reflex.js";
 import { initSetup, showSignin, openOnboarding, openSettings, closeSettings } from "./setup.js";
 import { native, onNative } from "./native.js";
 import { createEar } from "./ear.js";
+import { recordUntilSilence, transcribe } from "./recorder.js";
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -512,7 +513,42 @@ onNative("speech", d => {
 });
 onNative("speech-end", () => { const u = nativeU; if (!rec) return; if (u?.text && !u.ended) u.onText(u.text, true); stopListening(); });
 
+// The Windows app: Windows' own dictation hears nothing for apps from outside the Store, so the page records
+// the mic and the server turns it into words (recorder.js). Hands-free waits for a wake engine there, like Android.
+const SERVER_EARS = native?.platform === "windows";
+async function listenServer() {
+  if (rec) return stopListening();
+  hush();
+  seenWords.clear();
+  cur = new Utterance("voice");
+  const u = cur;
+  const bars = [...document.querySelectorAll("#bars line")];
+  const take = recordUntilSilence({ onLevel(l) {
+    document.documentElement.style.setProperty("--lvl", l.toFixed(3));
+    bars.forEach((b, i) => b.style.opacity = .15 + l * (.5 + (i * 7 % 5) / 10));
+  } });
+  rec = take;
+  setMode("listening");
+  $("#heard").innerHTML = `<span class="hint">Listening…</span>`;
+  sfx.fire();
+  let audio;
+  try { audio = await take.done; }
+  catch { if (rec === take) { stopListening(); toast("Microphone is off", "Allow the microphone for J.A.S.S.I (Windows Settings, Privacy & security, Microphone), then try again."); } return; }
+  if (rec !== take) return;               // stopped: nothing to send
+  stopListening();
+  if (!audio) return;                     // nothing was said
+  $("#heard").innerHTML = `<span class="hint">…</span>`;
+  try {
+    const text = await transcribe(audio);
+    if (cur !== u || u.ended) return;
+    if (text) { u.onText(text, false); u.onText(text, true); } else $("#heard").innerHTML = `<span class="hint">I didn't catch that.</span>`;
+  } catch (e) {
+    toast("Can't listen", e.code === "unsupported" ? "Voice needs the live site. You can type instead." : "I couldn't turn that into words. Please try again.");
+  }
+}
+
 async function startListening() {
+  if (SERVER_EARS) return listenServer();
   if (native) return listenNative();
   if (!SR) { toast("No voice here", "This browser can't listen. Use Chrome, or type instead."); return; }
   if (rec) return stopListening();
@@ -601,7 +637,7 @@ onNative("bubble", d => {
   }
 });
 const ear = createEar({
-  native, onNative, SR, lang: "en-IN",
+  native: SERVER_EARS ? null : native, onNative, SR: SERVER_EARS ? null : SR, lang: "en-IN",
   onWake() {
     hush(); sfx.fire();
     bubbleGone = false; bubble({ visible: true, state: "listening" });

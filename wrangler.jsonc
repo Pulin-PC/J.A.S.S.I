@@ -7,6 +7,8 @@
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
   "assets": { "directory": "./public", "binding": "ASSETS" },
+  // Workers AI: speech-to-text (Whisper) for /api/transcribe, used by the Windows app's mic.
+  "ai": { "binding": "AI" },
   "durable_objects": {
     "bindings": [
       { "name": "HUB", "class_name": "JassiHub" },
