@@ -247,6 +247,8 @@ test("voice: WhatsApp names said with capitals are the whole name, never part of
   assert.deepEqual(one("Send a message to Aditi Sinha"), ["message", "Aditi Sinha", ""]);   // asks what to say
   assert.deepEqual(one("whatsapp Aditi Sinha saying good night"), ["message", "Aditi Sinha", "good night"]);
   assert.deepEqual(one("tell Mom I'm home"), ["message", "Mom", "I'm home"]);
+  assert.deepEqual(one("Massage Aditi Sinha good night on WhatsApp"), ["message", "Aditi Sinha", "good night"]);   // misheard "message"
+  assert.deepEqual(one("send a massage to Aditi Sinha"), ["message", "Aditi Sinha", ""]);
 });
 
 test("this device only: asked on the Mac, nothing ever goes to the phone (same account, both online)", async () => {

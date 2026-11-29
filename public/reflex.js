@@ -10,7 +10,7 @@
 
 export const STABLE_MS = 140;
 
-const VERBS = "email|draft|open|launch|start|close|search|type|google|look up|find|play|pause|resume|unpause|skip|next|previous|mute|unmute|volume|turn|message|text|whatsapp|send|tell|" +
+const VERBS = "email|draft|open|launch|start|close|search|type|google|look up|find|play|pause|resume|unpause|skip|next|previous|mute|unmute|volume|turn|message|massage|text|whatsapp|send|tell|" +
   "set|remind|note|order|get me|pay|transfer|navigate|take me|directions|add|put|schedule|create|make|book|read|check|" +
   "show|give|stop|call|save|write|brief|what|how";
 const SPLIT = new RegExp(
@@ -196,7 +196,8 @@ export class Parser {
       return S("order", { item: stripText(m[1]).replace(/^(my|the|a|an|some)\s+/i, ""), from: (m[2] || "swiggy").toLowerCase() }, { free: true });
 
     // ---- messages
-    if ((m = c.match(/^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp)\s+to|whatsapp|message|text|msg|tell|send|ping|drop|shoot)\s+(.+)$/i))
+    // Speech engines often hear "message" as "massage" / "messages" / "massege": the same command.
+    if ((m = c.replace(/^(?:massage|massege|messege|messages)\b/i, "message").replace(/^(send\s+(?:a\s+)?)(?:massage|massege|messege)\b/i, "$1message").match(/^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp)\s+to|whatsapp|message|text|msg|tell|send|ping|drop|shoot)\s+(.+)$/i))
       && !/^(send|tell)\s+(an?\s+)?(e-?mail|mail|sms|text message)\b/i.test(lc) && !/^send\s+(payment\s+)?reminders?\b/i.test(lc))
       return this._message(m[1], c);
     // "draft ..." never sends: it leaves the email in Drafts for you to read over
