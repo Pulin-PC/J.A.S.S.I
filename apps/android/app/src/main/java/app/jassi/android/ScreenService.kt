@@ -49,6 +49,8 @@ class ScreenService : AccessibilityService() {
             private set
 
         private const val OP_LIMIT_SECONDS = 15L
+        private val KNOWN_OPS = setOf("screen_read", "screen_act", "open_app", "list_apps", "open_url", "play_search", "media", "volume",
+            "device", "call", "sms", "notifications", "notification_reply", "screenshot")
 
         /** The banner stays up this long after a step so it bridges the steps of one job; a touch in that time still counts. */
         private const val LINGER_MS = 8_000L
@@ -80,6 +82,20 @@ class ScreenService : AccessibilityService() {
         })
         instance = this
         DeviceChannel.refresh(this)
+        // The phone locks or the screen goes off: stop at once, take the banner down, forget what was read.
+        registerReceiver(lockWatch, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
+    }
+
+    private val lockWatch = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context?, i: Intent?) {
+            running?.cancel(true)
+            main.removeCallbacks(hideBanner)
+            main.post(hideBanner)
+            worker.execute {
+                lastNodes = emptyList()
+                lastApp = null
+            }
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -94,6 +110,7 @@ class ScreenService : AccessibilityService() {
 
     private fun shutDown() {
         if (instance === this) instance = null
+        try { unregisterReceiver(lockWatch) } catch (_: IllegalArgumentException) {}
         DeviceChannel.stop()
         running?.cancel(true)
         worker.execute {
@@ -114,6 +131,14 @@ class ScreenService : AccessibilityService() {
 
     /** Runs one op from the device channel and returns `{ ok, data? , error? }`. Blocks the channel thread. */
     fun run(op: String, args: JSONObject): JSONObject {
+        // A step this app doesn't know never shows the banner or touches anything.
+        if (op !in KNOWN_OPS) return failure("unknown_op")
+        // Locked phone or screen off: nothing on the screen is looked at or touched, and no banner shows over the
+        // lock screen. Only the list of installed apps (no screen involved) still answers.
+        if (op != "list_apps" && locked()) {
+            trace("$op refused: phone locked")
+            return failure("locked")
+        }
         // "pause", "volume down", "open YouTube" are new commands from the user, not the next step of a job they just stopped.
         val direct = op in setOf("media", "volume", "open_app", "open_url", "play_search", "list_apps", "device", "call", "sms", "notifications", "notification_reply")
         if (!direct && SystemClock.uptimeMillis() - tookOverAt < LINGER_MS) {
@@ -178,6 +203,13 @@ class ScreenService : AccessibilityService() {
     }
 
     // ── the ops ─────────────────────────────────────────────────────────────────────────────
+
+    /** Locked (keyguard showing) or the screen is off. */
+    private fun locked(): Boolean {
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val power = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        return keyguard.isKeyguardLocked || keyguard.isDeviceLocked || !power.isInteractive
+    }
 
     private fun success(data: JSONObject): JSONObject = JSONObject().put("ok", true).put("data", data)
     private fun failure(error: String): JSONObject = JSONObject().put("ok", false).put("error", error)

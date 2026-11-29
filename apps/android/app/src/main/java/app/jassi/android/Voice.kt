@@ -31,6 +31,8 @@ class Voice(private val activity: MainActivity) {
      */
     fun listenStart(lang: String?, onDevice: Boolean = false): JSONObject {
         if (!activity.hasMic()) return fail("permission")
+        // Hands-free never listens on a locked phone: nobody can give it commands (or say "yes") without unlocking.
+        if (onDevice && locked()) return fail("locked")
         if (onDevice) {
             if (Presence.off) return fail("stopped")
             if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)) return fail("unsupported")
@@ -41,6 +43,18 @@ class Voice(private val activity: MainActivity) {
         handsFree = onDevice
         start(lang ?: DEFAULT_LANG)
         return ok()
+    }
+
+    private fun locked(): Boolean {
+        val keyguard = activity.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val power = activity.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        return keyguard.isKeyguardLocked || !power.isInteractive
+    }
+
+    private fun stopHandsFree() {
+        recognizer?.destroy()
+        recognizer = null
+        activity.bridge.event(JSONObject().put("type", "speech-end").put("error", "locked"))
     }
 
     private fun start(lang: String) {
@@ -112,8 +126,10 @@ class Voice(private val activity: MainActivity) {
     private fun words(bundle: Bundle?): String? =
         bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
 
-    private fun heard(text: String, final: Boolean) =
+    private fun heard(text: String, final: Boolean) {
+        if (handsFree && locked()) { stopHandsFree(); return }   // locked mid-sentence: what was heard is dropped
         activity.bridge.event(JSONObject().put("type", "speech").put("text", text).put("final", final))
+    }
 
     private fun ended(r: SpeechRecognizer, error: String?) {
         if (recognizer !== r) return
