@@ -388,6 +388,8 @@ export const TOOLS = [
       const names = [...all.map(s => s.name), ...localEntries().map(e => e.name + " (on this computer)")];
       return { say: names.length ? `Connected: ${names.join(", ")}.` : "No apps are connected directly. Any other app on the user's device is worked on screen instead: screen_open it, then screen_read and screen_act. Only apps marked \"Connects directly\" in Settings, under Apps, can be connected; most apps (for example Arduino IDE) can't, so never tell the user to connect one.",
         apps: all.map(s => ({ id: s.id, name: s.name, tools: s.tools.map(t => `${s.id}/${t.name}`) })), local: mine,
+        // Apps on the user's devices that could connect directly but aren't switched on yet.
+        canConnect: allScanned().filter(x => x.tier === "local" && !localEntries().some(e => e.id === x.id)).map(x => x.name).slice(0, 60),
         ...(mine.length ? { howLocal: "Apps on this computer are worked directly and fast. Call connections with app=<id> once for its tools (and dictionary), then do the job in one run_script using the typed API below.",
           codeModeApi: declare(localSpaces()) } : {}) };
     },
