@@ -743,19 +743,31 @@ pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBoo
     if want.is_empty() || text.trim().is_empty() {
         return Err("bad_args");
     }
-    // WhatsApp forward (launched if it isn't running).
-    let in_front = |b: &str| front_app().is_some_and(|f| f.app.id == b.to_lowercase());
-    let bundle = match WHATSAPP_BUNDLES.iter().find(|b| in_front(b)) {
-        Some(b) => b,
+    // WhatsApp forward (launched if it isn't running). macOS's own "front app" (NSWorkspace) decides: the
+    // accessibility "focused app" can point at J.A.S.S.I's own banner while it is up.
+    // Asked of WhatsApp itself (AXFrontmost), live: macOS's cached "front app" doesn't update inside a step, and the
+    // accessibility "focused app" can point at J.A.S.S.I's own banner while it is up.
+    let frontmost = |pid: i32| boolean(&attr(Ax(unsafe { AXUIElementCreateApplication(pid) }).0, "AXFrontmost"), false);
+    let wa_front = || WHATSAPP_BUNDLES.iter().find_map(|b| running_pid(b)).filter(|p| frontmost(*p));
+    let pid = match wa_front() {
+        Some(p) => p,
         None => {
-            let opened: Vec<&&str> = WHATSAPP_BUNDLES.iter().filter(|b| open_app(b, cancel).is_ok()).collect();
-            *opened.into_iter().find(|b| in_front(b)).ok_or("not_opened")?
+            // macOS only lets the app in front hand the front to another one ("open" from J.A.S.S.I in the background
+            // is ignored when you said "Jassi" from another app). Asking WhatsApp itself to come forward always works.
+            let asked = WHATSAPP_BUNDLES.iter().any(|b| {
+                Command::new("/usr/bin/osascript").args(["-e", &format!("tell application id \"{b}\" to activate")]).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+            });
+            if !asked && !WHATSAPP_BUNDLES.iter().any(|b| Command::new("/usr/bin/open").args(["-b", b]).status().map(|s| s.success()).unwrap_or(false)) {
+                return Err("not_found");
+            }
+            until(5000, cancel, wa_front)?.ok_or("not_opened")?
         }
     };
-    let pid = front_app().filter(|f| f.app.id == bundle.to_lowercase()).ok_or("not_opened")?.pid as i32;
     let app_el = Ax(unsafe { AXUIElementCreateApplication(pid) });
-    lap("forward");
-    let win = until(3000, cancel, || attr_el(app_el.0, "AXFocusedWindow").or_else(|| attr_el(app_el.0, "AXMainWindow")))?.ok_or("not_opened")?;
+    let win = until(3000, cancel, || {
+        attr_el(app_el.0, "AXFocusedWindow").or_else(|| attr_el(app_el.0, "AXMainWindow")).or_else(|| children(&attr(app_el.0, "AXWindows")).into_iter().next())
+    })?
+    .ok_or("not_opened")?;
 
     lap("window");
     // Already in that chat: no search at all.

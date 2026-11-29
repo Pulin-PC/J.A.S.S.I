@@ -68,7 +68,15 @@ fn tell_stopped(app: &AppHandle) {
     shell::emit(app, json!({ "type": "stopped", "by": "user" }));
 }
 
+/// Runs one op and writes one line about it to the device log (devlog.rs).
 pub fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
+    let started = Instant::now();
+    let out = run_op(app, op, args);
+    crate::devlog::line(op, &out, started.elapsed().as_millis());
+    out
+}
+
+fn run_op(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
     if op == "list_apps" {
         return Ok(json!({ "ok": true, "apps": listed_apps(), "partial": false }));
     }

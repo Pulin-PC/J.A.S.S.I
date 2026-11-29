@@ -6,6 +6,7 @@ mod bubble;
 mod bridge;
 mod channel;
 mod config;
+mod devlog;
 mod http;
 mod local;
 mod ops;
