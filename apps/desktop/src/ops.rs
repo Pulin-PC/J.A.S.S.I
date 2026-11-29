@@ -9,6 +9,17 @@ use crate::{banner, config, local, platform};
 
 #[path = "control.rs"]
 mod control;
+
+/// Where the last screen picture was taken (never the picture itself), so a tap on it lands in the right place.
+#[derive(Clone)]
+struct Shot {
+    pid: u32,
+    view: [i32; 4],
+    w: u32,
+    h: u32,
+    at: Instant,
+}
+static SHOT: Mutex<Option<Shot>> = Mutex::new(None);
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -92,7 +103,7 @@ pub fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
         return out.map_err(String::from);
     }
     // "dev_wait" exists in dev builds only: an op that never finishes, to show the 15 second limit.
-    if !(matches!(op, "screen_read" | "screen_act" | "open_app") || (config::DEV && op == "dev_wait")) {
+    if !(matches!(op, "screen_read" | "screen_act" | "open_app" | "screenshot") || (config::DEV && op == "dev_wait")) {
         return Err("unknown_op".into());
     }
     let shell = app.state::<Shell>();
@@ -161,9 +172,46 @@ fn exec(op: &str, args: &Value, policy: &Policy, cancel: &AtomicBool) -> Result<
             let (raw, view) = platform::read_screen(&front, cancel)?;
             Ok(json!({ "app": front.app, "nodes": policy::filter_nodes(&raw, view) }))
         }
+        "screenshot" => {
+            let front = platform::front_app().ok_or("failed")?;
+            *SHOT.lock().unwrap() = None;
+            if front.own {
+                return Err("protected_screen");
+            }
+            if policy.is_blocked(&front.app.id) {
+                platform::forget_screen();
+                return Err("blocked_app");
+            }
+            // Read it first: that finds the window, and a picture is never taken while a password box is showing.
+            let (raw, view) = platform::read_screen(&front, cancel)?;
+            if raw.iter().any(|n| n.secure) {
+                return Err("secure_field");
+            }
+            let (bytes, mime, w, h) = platform::capture(view)?;
+            if platform::front_app().map(|f| f.pid) != Some(front.pid) {
+                return Err("stale"); // another app came to the front while the picture was taken
+            }
+            *SHOT.lock().unwrap() = Some(Shot { pid: front.pid, view, w, h, at: Instant::now() });
+            Ok(json!({ "image": control::b64(&bytes), "mime": mime, "w": w, "h": h, "app": front.app }))
+        }
         "screen_act" => {
             let action = policy::parse_action(args)?;
             let front = platform::front_app().ok_or("failed")?;
+            if let policy::Action::TapAt { x, y } = action {
+                // A point of the last picture, in the same app, within 2 minutes: mapped back onto that window.
+                let shot = SHOT.lock().unwrap().clone().ok_or("stale")?;
+                if shot.pid != front.pid || shot.at.elapsed() > Duration::from_secs(120) {
+                    return Err("stale");
+                }
+                if x >= shot.w || y >= shot.h {
+                    return Err("bad_args");
+                }
+                policy::check_act(policy, &front, false, false).map_err(|r| r.code())?;
+                let px = shot.view[0] + (x as f64 * shot.view[2] as f64 / shot.w as f64) as i32;
+                let py = shot.view[1] + (y as f64 * shot.view[3] as f64 / shot.h as f64) as i32;
+                platform::click_at(px, py)?;
+                return Ok(json!({ "done": true }));
+            }
             let secure = match &action {
                 policy::Action::Type { n: Some(n), .. } => platform::node_is_secure(&front, *n),
                 a if a.uses_keyboard() => platform::focused_is_secure(),

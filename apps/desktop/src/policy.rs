@@ -265,6 +265,8 @@ pub enum Action {
     Back,
     Home,
     Key { key: KeyPress },
+    /// A click at a point of the last screen picture (its pixels).
+    TapAt { x: u32, y: u32 },
 }
 
 impl Action {
@@ -340,6 +342,10 @@ pub fn parse_action(args: &serde_json::Value) -> Result<Action, &'static str> {
                 _ => return Err("bad_args"),
             };
             Ok(Action::Scroll { n, dir })
+        }
+        "tap_at" => {
+            let num = |k: &str| args.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v >= 0.0 && *v < 100_000.0).map(|v| v.round() as u32);
+            Ok(Action::TapAt { x: num("x").ok_or("bad_args")?, y: num("y").ok_or("bad_args")? })
         }
         "back" => Ok(Action::Back),
         "home" => Ok(Action::Home),

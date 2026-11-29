@@ -570,6 +570,8 @@ pub fn act(front: &Front, action: &Action, cancel: &AtomicBool) -> Res<()> {
         }
         // A computer has no Home button.
         Action::Home => Err("unsupported"),
+        // Clicks on a screen picture are placed by ops.rs, which knows where the picture was taken.
+        Action::TapAt { .. } => Err("unsupported"),
     }
 }
 
@@ -620,4 +622,9 @@ pub fn open_app(id: &str, cancel: &AtomicBool) -> Res<()> {
         sleep(Duration::from_millis(100));
     }
     Ok(())
+}
+
+/// A click at a point on the screen (screen points), for tapping a spot in a screen picture.
+pub fn click_at(x: i32, y: i32) -> Res<()> {
+    click(CGPoint::new(x as f64, y as f64))
 }

@@ -96,3 +96,99 @@ pub fn set_volume(dir: &str, level: i64) -> Res<i64> {
     let now = unsafe { vol.GetMasterVolumeLevelScalar() }.map_err(|_| "failed")?;
     Ok((now * 100.0).round() as i64)
 }
+
+// ---------------------------------------------------------------- the computer itself (control.rs "device")
+
+fn powershell(script: &str) -> Option<String> {
+    let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Returns "done" or "settings" (the switch was opened for the user).
+pub fn device_action(action: &str, value: i64) -> Res<&'static str> {
+    let brightness = |level: i64| -> Res<&'static str> {
+        let l = level.clamp(0, 100);
+        powershell(&format!("(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1 | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1;Brightness={l}}}) | Out-Null"))
+            .map(|_| "done")
+            .ok_or("unsupported") // desktop monitors don't take brightness from Windows
+    };
+    let now = || powershell("(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness").and_then(|v| v.parse::<i64>().ok());
+    let dark = |on: bool| -> Res<&'static str> {
+        let v = if on { "0" } else { "1" };
+        for name in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
+            Command::new("reg").args(["add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "/v", name, "/t", "REG_DWORD", "/d", v, "/f"]).output().map_err(|_| "failed")?;
+        }
+        Ok("done")
+    };
+    match action {
+        "dnd_on" | "dnd_off" => open_link("ms-settings:quiethours").map(|_| "settings"),
+        "brightness_set" => brightness(value),
+        "brightness_up" => brightness(now().ok_or("unsupported")? + 20),
+        "brightness_down" => brightness(now().ok_or("unsupported")? - 20),
+        "lock" => Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).status().map(|_| "done").map_err(|_| "failed"),
+        "wifi" => open_link("ms-settings:network-wifi").map(|_| "settings"),
+        "bluetooth" => open_link("ms-settings:bluetooth").map(|_| "settings"),
+        "dark_on" => dark(true),
+        "dark_off" => dark(false),
+        _ => Err("unsupported"),
+    }
+}
+
+/// "Call Mom": Phone Link (or the app registered for tel:) opens with the number.
+pub fn call_number(number: &str) -> Res<&'static str> {
+    open_link(&format!("tel:{number}")).map(|_| "dial")
+}
+
+/// Windows has no way for an app to send a text by itself.
+pub fn send_sms(_number: &str, _text: &str) -> Res<()> {
+    Err("unsupported")
+}
+
+// ---------------------------------------------------------------- eyes: a picture of the front window
+
+/// A PNG (at most 1280 px long) of the screen area `view` (screen pixels): the front window, nothing else.
+pub fn capture(view: [i32; 4]) -> Res<(Vec<u8>, &'static str, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::*;
+    let (x, y, w, h) = (view[0], view[1], view[2], view[3]);
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+        return Err("no_screen");
+    }
+    let mut bgra = vec![0u8; (w * h * 4) as usize];
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        let copied = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
+        let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let lines = GetDIBits(mem, bmp, 0, h as u32, Some(bgra.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        if !copied || lines == 0 {
+            return Err("failed");
+        }
+    }
+    // Shrink to at most 1280 px on the long side (nearest pixel: enough to see and point at things).
+    let scale = (1280.0 / w.max(h) as f64).min(1.0);
+    let (ow, oh) = (((w as f64) * scale).round().max(1.0) as u32, ((h as f64) * scale).round().max(1.0) as u32);
+    let mut rgb = Vec::with_capacity((ow * oh * 3) as usize);
+    for oy in 0..oh {
+        let sy = ((oy as f64 / scale) as i32).min(h - 1);
+        for ox in 0..ow {
+            let sx = ((ox as f64 / scale) as i32).min(w - 1);
+            let i = ((sy * w + sx) * 4) as usize;
+            rgb.extend_from_slice(&[bgra[i + 2], bgra[i + 1], bgra[i]]);
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, ow, oh);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().map_err(|_| "failed")?;
+        writer.write_image_data(&rgb).map_err(|_| "failed")?;
+    }
+    Ok((out, "image/png", ow, oh))
+}

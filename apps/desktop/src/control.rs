@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 pub fn handles(op: &str) -> bool {
-    matches!(op, "open_url" | "media" | "volume" | "play_search")
+    matches!(op, "open_url" | "media" | "volume" | "play_search" | "device" | "call" | "sms")
 }
 
 pub fn run(op: &str, args: &Value) -> Result<Value, String> {
@@ -27,10 +27,47 @@ pub fn run(op: &str, args: &Value) -> Result<Value, String> {
             let now = platform::set_volume(&s("dir").to_lowercase(), level).map_err(String::from)?;
             Ok(json!({ "done": true, "level": now }))
         }
+        "device" => {
+            let how = platform::device_action(&s("action"), args.get("value").and_then(|v| v.as_i64()).unwrap_or(-1)).map_err(String::from)?;
+            Ok(json!({ "done": true, "how": how }))
+        }
+        "call" => {
+            let number = number(&s("number"))?;
+            let how = platform::call_number(&number).map_err(String::from)?;
+            Ok(json!({ "done": true, "how": how }))
+        }
+        "sms" => {
+            let (number, text) = (number(&s("number"))?, args.get("text").and_then(|v| v.as_str()).unwrap_or(""));
+            if text.trim().is_empty() || text.chars().count() > 1000 {
+                return Err("bad_args".into());
+            }
+            platform::send_sms(&number, text).map_err(String::from)?;
+            Ok(json!({ "done": true, "sent": true }))
+        }
         // Desktop music apps have no "play the top match" door: the server searches in the app and clicks instead.
         "play_search" => Err("unsupported".into()),
         _ => Err("unknown_op".into()),
     }
+}
+
+/// A phone number as digits with an optional leading +: nothing else ever reaches tel: or Messages.
+fn number(raw: &str) -> Result<String, String> {
+    let ok = raw.len() >= 6 && raw.len() <= 16 && raw.trim_start_matches('+').chars().all(|c| c.is_ascii_digit()) && raw.matches('+').count() <= 1 && (!raw.contains('+') || raw.starts_with('+'));
+    if ok { Ok(raw.to_string()) } else { Err("bad_args".into()) }
+}
+
+/// Standard base64, for the screen picture.
+pub fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }
 
 /// Where a link should go on a computer.
@@ -104,6 +141,17 @@ mod tests {
         assert_eq!(dest("https://open.spotify.com/search/arijit%20singh").unwrap(), Dest::App("spotify", "spotify:search:arijit%20singh".into()));
         assert_eq!(dest("https://www.youtube.com/results?search_query=lofi").unwrap(), Dest::Browser("https://www.youtube.com/results?search_query=lofi".into()));
         assert_eq!(dest("https://wa.me.evil.com/1").unwrap(), Dest::Browser("https://wa.me.evil.com/1".into()));
+    }
+
+    #[test]
+    fn numbers_and_base64() {
+        assert!(number("+919800000001").is_ok());
+        assert!(number("9800000001").is_ok());
+        assert!(number("98000;rm -rf").is_err());
+        assert!(number("1+2345678").is_err());
+        assert_eq!(b64(b"Man"), "TWFu");
+        assert_eq!(b64(b"Ma"), "TWE=");
+        assert_eq!(b64(b"M"), "TQ==");
     }
 
     #[test]
