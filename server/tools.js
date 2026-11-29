@@ -558,7 +558,15 @@ function remoteTool(full) {
 const fmtDur = s => s >= 3600 ? `${Math.round(s / 360) / 10} h` : s >= 60 ? `${Math.round(s / 6) / 10} min` : `${s} s`;
 
 // ---------------------------------------------------------------- the one door every action goes through
-export async function call(name, args = {}, { origin = "you", early = false, via = "" } = {}) {
+// One line per action in the server log (Cloudflare: Workers Logs, or `npx wrangler tail`): which tool, how the guard
+// decided, how it ended, how long. Never the message text or what was read.
+export async function call(name, args = {}, opts = {}) {
+  const t0 = Date.now();
+  const r = await callTool(name, args, opts);
+  if (!rt.quiet) console.log(`[action] ${name} level=${r?.level || "-"} ${r?.ok ? "ok" : r?.declined ? "declined" : "failed"}${r?.sent !== undefined ? " sent=" + r.sent : ""} origin=${opts.origin || "you"} ${Date.now() - t0}ms${r?.ok ? "" : " · " + String(r?.say || "").slice(0, 90)}`);
+  return r;
+}
+async function callTool(name, args = {}, { origin = "you", early = false, via = "" } = {}) {
   const tool = byName[name] || remoteTool(name) || localTool(name);
   const a = { ...args };
   const t0 = Date.now();

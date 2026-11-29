@@ -89,7 +89,15 @@ export function deviceResult(device, { id, ok, data, error } = {}) {
 }
 
 // ---------------------------------------------------------------- the brain's side
-export function deviceOp(op, args = {}, timeoutMs = 20000, { platform = "", device = "" } = {}) {
+export function deviceOp(op, args = {}, timeoutMs = 20000, where = {}) {
+  const t0 = Date.now();
+  return deviceOpRaw(op, args, timeoutMs, where).then(r => {
+    // The server log gets the step and how it ended, never what it carried or read.
+    if (!rt.quiet) console.log(`[device] ${op} ${r.ok ? "ok" : "error=" + r.error} ${Date.now() - t0}ms`);
+    return r;
+  });
+}
+function deviceOpRaw(op, args = {}, timeoutMs = 20000, { platform = "", device = "" } = {}) {
   const hub = rt.deviceHub;
   const dev = onlineDevice(platform, device);
   if (!dev) return Promise.resolve({ ok: false, error: "offline" });
