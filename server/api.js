@@ -25,6 +25,7 @@ export async function snapshot() {
     blocked: demo.blocked_apps, limits: LIMITS, spentToday: rt.spentToday(),
     events: state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when),
     timers: state.timers.filter(t => t.fireAt > Date.now()),
+    protocols: Object.entries(state.protocols || {}).map(([name, p]) => ({ name, at: p.at || "", steps: p.steps.length })),
     lastOrder: state.lastOrder,
     diary: rt.diaryToday().slice(0, 40),
     pending: rt.approvals.list(),

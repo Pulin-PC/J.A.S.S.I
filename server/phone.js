@@ -105,6 +105,7 @@ async function lookFor(app, pick, tries = 6) {
 }
 
 // One step on the phone, after the flow checked the screen. Never a button that can spend money.
+export async function screenStep(app, args, label = "") { return step(app, args, label); }
 async function step(app, args, label = "") {
   need(screenRisk(label) !== "spend", "That button can spend money, so I stopped. Please do that step yourself.");
   await phone("screen_act", args, 20000, app.target);
@@ -132,24 +133,27 @@ export async function openLinkOnPhone(url) {
 }
 
 const label = x => x.text || x.hint || "";
-const isSend = x => !x.editable && /^send( message)?$/i.test(label(x).trim());   // not always marked tappable (Instagram): the phone then taps where a finger would
+const isSend = x => !x.editable && /^send( message| sms| mms| text)?( · (sms|mms))?$/i.test(label(x).trim());   // not always marked tappable (Instagram): the phone then taps where a finger would
 const sameText = (shown, text) => { const a = norm(shown), b = norm(text).slice(0, 200); return !!a && (a === b || (b.length >= 200 && a.startsWith(b.slice(0, 190)))); };
 
 // ---------------------------------------------------------------- send a message (and check it went)
 // The user already said yes to this exact text going to this exact person (kind "send"). The flow only taps Send
 // when the chat box holds that text, in that app.
-export async function sendMessage({ via, to, text, phoneNo, handle }) {
-  const app = phoneApp(via);
+export async function sendMessage({ via, to, text, phoneNo, handle, app: opened }) {
+  const app = opened || phoneApp(via);
   need(app, `${NAME[via] || via} isn't on your phone, or the J.A.S.S.I app there is closed.`);
-  if (via === "whatsapp") {
+  if (opened) {
+    // Already open with the text typed in (a text message): just check and send.
+  } else if (via === "whatsapp") {
     need(phoneNo, `I don't have ${to}'s phone number.`);
     await openIn(app, `https://wa.me/${phoneNo}?text=${encodeURIComponent(text)}`);
   } else {
     need(handle, `I need ${to}'s Instagram username. Say it like "@riya.sharma".`);
     await openIn(app, `https://ig.me/m/${encodeURIComponent(handle)}`);
   }
-  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via !== "whatsapp")));
-  need(s, via === "whatsapp" ? `WhatsApp didn't open the chat with ${to}. Is that number on WhatsApp?` : `Instagram didn't open the chat with ${to}.`);
+  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via === "instagram")), via === "sms" ? 4 : 6);
+  if (!s && via === "sms" && phoneNo) return sendSmsUnseen(app, to, text, phoneNo);
+  need(s, via === "whatsapp" ? `WhatsApp didn't open the chat with ${to}. Is that number on WhatsApp?` : `${app.name} didn't open the chat with ${to}.`);
   if (!sameText(s.hit.text, text)) {
     await step(app, { action: "type", n: s.hit.n, text });
     s = await lookFor(app, nodes => nodes.find(x => x.editable && sameText(x.text, text)), 3);
@@ -163,6 +167,19 @@ export async function sendMessage({ via, to, text, phoneNo, handle }) {
   const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure); return b && !sameText(b.text, text) ? b : null; }, 4);
   if (!after) return { say: `I tapped Send to ${to} in ${app.name}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };
   return { say: `Sent to ${to} on ${app.name}.`, to, text, sent: true, app: { id: app.id, name: app.name }, box: box.n };
+}
+
+// Some messages apps (Google Messages) don't show the typed words to screen readers. The text was put there by us,
+// from the approved words, in a chat opened for this number: tap Send only when the chat says it is with exactly that
+// number, then check the sent message shows those words.
+async function sendSmsUnseen(app, to, text, phoneNo) {
+  const digits = String(phoneNo).replace(/\D/g, "").slice(-10);
+  const s = await lookFor(app, nodes => nodes.some(x => x.text.replace(/\D/g, "").includes(digits)) && nodes.find(isSend), 4);
+  need(s, `I opened a text to ${to} but couldn't check it. Nothing was sent: please tap Send yourself.`);
+  await step(app, { action: "tap", n: s.hit.n }, label(s.hit));
+  const after = await lookFor(app, nodes => nodes.some(x => !x.editable && sameText(x.text, text)) ? nodes : null, 4);
+  if (!after) return { say: `I tapped Send to ${to}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };
+  return { say: `Texted ${to}.`, to, text, sent: true, app: { id: app.id, name: app.name } };
 }
 
 // ---------------------------------------------------------------- play music or a video

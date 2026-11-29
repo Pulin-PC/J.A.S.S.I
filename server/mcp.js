@@ -41,7 +41,11 @@ async function handle(msg, isBrain) {
       } else r = await call(name, args, { origin, via });
       if (isBrain && rt.brainCtx && (r.untrusted || (r.results || []).some(x => x.untrusted))) rt.brainCtx.tainted = true;
       const { results, ...slim } = r;
-      return ok({ content: [{ type: "text", text: r.say || "" }, { type: "text", text: JSON.stringify(slim) }], isError: !r.ok });
+      const content = [{ type: "text", text: r.say || "" }, { type: "text", text: JSON.stringify(slim) }];
+      // screen_look: the picture goes to the brain only, once, and is never kept, logged or sent to the dashboard.
+      const shot = name === "screen_look" && r.ok ? rt.deviceHub?.shot : null;
+      if (shot?.image) { content.push({ type: "image", data: shot.image, mimeType: shot.mime }); shot.image = null; }
+      return ok({ content, isError: !r.ok });
     }
     default:
       if (id === undefined) return null; // notification

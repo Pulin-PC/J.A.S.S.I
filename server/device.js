@@ -153,5 +153,7 @@ export const DEVICE_SAY = {
   no_banner: "I couldn't show the Stop banner, so I didn't touch anything.",
   bad_args: "I couldn't do that step.",
   unknown_op: "Update the J.A.S.S.I app on your device to do that.",
+  notification_access: "Turn on notification access for J.A.S.S.I first. I've opened the page: switch J.A.S.S.I on there.",
+  no_permission: "J.A.S.S.I needs permission for that on this device. Allow it in the settings that just opened, then try again.",
 };
 export const deviceSay = e => DEVICE_SAY[e] || "That didn't work on your device.";

@@ -199,7 +199,7 @@ function markEarly(i, u, ms) {
 }
 
 // ================================================================ running things
-const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", timer: "Timer", reminder: "Reminder", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", media: "Music", volume: "Volume", add_to_cart: "Cart", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
+const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", timer: "Timer", reminder: "Reminder", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", media: "Music", volume: "Volume", add_to_cart: "Cart", device: "Device", call: "Call", sms: "Text", notifications: "Messages", protocol: "Protocol", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
 
 async function runStep(st, { early, u, t }) {
   setMode("thinking");
@@ -795,9 +795,32 @@ async function refresh() {
   return S;
 }
 
+// Jarvis-style heads-ups and protocols on a schedule. Each heads-up is said once; a scheduled protocol is started
+// by whichever open J.A.S.S.I gets there first (the server runs it once a day and its steps still pass the guard).
+const headsUp = new Set();
+let lastMinute = "";
+function jarvisTick(now) {
+  for (const e of S?.events || []) {
+    const mins = Math.round((e.when - now) / 60000);
+    if (mins > 0 && mins <= 10 && !headsUp.has(e.id)) {
+      headsUp.add(e.id);
+      const line = `Heads up: ${e.title} starts in ${mins} minute${mins === 1 ? "" : "s"}.`;
+      toast("Coming up", line, "ring", { label: "OK", fn: () => {} });
+      speak(line);
+      native?.notify({ title: "Coming up", body: line });
+    }
+  }
+  const d = new Date(now), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (hm === lastMinute) return;
+  lastMinute = hm;
+  for (const p of S?.protocols || []) if (p.at && p.at.padStart(5, "0") === hm)
+    post("/api/tool", { name: "protocol_run", args: { name: p.name, scheduled: true } }).then(r => { if (r?.say) speak(r.say); }).catch(() => {});
+}
+
 // timers ring here
 setInterval(() => {
   const now = Date.now();
+  try { jarvisTick(now); } catch {}
   for (const t of timers) if (!t.rang && t.fireAt <= now) {
     t.rang = true; sfx.ring();
     const tt = toast(t.label === "Timer" ? "Time's up" : t.label === "Alarm" ? "Alarm" : "Reminder", t.label, "ring", { label: "OK", fn: () => {} });

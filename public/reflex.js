@@ -147,7 +147,7 @@ export class Parser {
     text = String(text || "").trim().replace(POLITE, "");
     if (!text) return [];
     if (BRIEF.test(text)) return [new Step("brief", {}, { clause: text })];
-    if (QUESTION.test(text) && !/^(can|could|would|will) you\b/i.test(text) && !/^what did i\b|^what'?s my usual/i.test(text))
+    if (QUESTION.test(text) && !/^(can|could|would|will) you\b/i.test(text) && !/^do not disturb\b/i.test(text) && !/^what did i\b|^what'?s my usual/i.test(text))
       return [new Step("ask", { text }, { free: true, clause: text })];
     const steps = [];
     for (let c of splitClauses(text)) steps.push(...this.clause(c.replace(POLITE, "")));
@@ -191,7 +191,7 @@ export class Parser {
 
     // ---- messages
     if ((m = c.match(/^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg)\s+to|whatsapp|message|text|msg|tell|send)\s+(.+)$/i))
-      && !/^(send|tell)\s+(an?\s+)?(e-?mail|mail)\b/i.test(lc) && !/^send\s+(payment\s+)?reminders?\b/i.test(lc))
+      && !/^(send|tell)\s+(an?\s+)?(e-?mail|mail|sms|text message)\b/i.test(lc) && !/^send\s+(payment\s+)?reminders?\b/i.test(lc))
       return this._message(m[1], c);
     // "draft ..." never sends: it leaves the email in Drafts for you to read over
     if ((m = c.match(/^(?:draft|prepare|write (?:up )?a draft of)\s+(?:an?\s+)?(?:e-?mail|mail|reply|note)\s+(?:to|for)\s+(\S+(?:\s\S+)?)\s+(?:saying|that|about|:)\s+(.+)$/i)))
@@ -239,6 +239,25 @@ export class Parser {
     if (/^(?:turn\s+(?:it|the\s+(?:volume|music|sound))\s+down|volume\s+down|(?:decrease|lower|reduce)\s+(?:the\s+)?volume|quieter|softer)$/.test(lc)) return S("volume", { dir: "down" });
     if (/^mute(?:\s+(?:the\s+)?(?:music|sound|volume|phone|it))?$/.test(lc)) return S("volume", { dir: "mute" });
     if (/^unmute(?:\s+(?:the\s+)?(?:music|sound|volume|phone|it))?$/.test(lc)) return S("volume", { dir: "unmute" });
+
+    // ---- the phone and the computer themselves
+    const DEV = [
+      [/^(?:turn\s+(?:on|off)\s+(?:the\s+)?(?:flash ?light|torch)|(?:flash ?light|torch)\s+(?:on|off))$/, () => /off/.test(lc) ? "flashlight_off" : "flashlight_on"],
+      [/^(?:turn\s+(?:on|off)\s+)?(?:do not disturb|dnd|silent mode)(?:\s+(?:on|off))?$/, () => /off/.test(lc) ? "dnd_off" : "dnd_on"],
+      [/^(?:find|ring|where'?s|where is)\s+my\s+phone$/, () => "find_phone"],
+      [/^lock\s+(?:my\s+|the\s+)?(?:phone|screen|computer|laptop|mac|pc)$/, () => "lock"],
+      [/^(?:turn\s+(?:on|off)\s+)?dark\s+mode(?:\s+(?:on|off))?$/, () => /off/.test(lc) ? "dark_off" : "dark_on"],
+      [/^(?:(?:turn|make)\s+(?:the\s+)?(?:screen\s+)?brightness\s+(?:up|down)|brightness\s+(?:up|down)|(?:increase|decrease|lower|raise)\s+(?:the\s+)?brightness)$/, () => /down|decrease|lower/.test(lc) ? "brightness_down" : "brightness_up"],
+    ];
+    for (const [re, act] of DEV) if (re.test(lc)) return S("device", { action: act(), ...(/computer|laptop|mac|pc/.test(lc) ? { on: "computer" } : /phone/.test(lc) && /^lock/.test(lc) ? { on: "phone" } : {}) });
+    if ((m = lc.match(/^(?:set\s+(?:the\s+)?)?brightness\s+(?:to\s+)?(\d{1,3})\s*(?:%|percent)?$/))) return S("device", { action: "brightness_set", value: Math.min(100, +m[1]) });
+
+    // ---- calls, texts, notifications, protocols
+    if ((m = c.match(/^(?:call|phone|ring|dial)\s+(.+)$/i)) && !/\bmy phone\b/i.test(c)) return S("call", { to: stripText(m[1]) }, { free: true });
+    if ((m = c.match(/^(?:sms|send\s+(?:an?\s+)?(?:sms|text message)\s+to)\s+(.+?)(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say)\s+)(.+)$/i))) return S("sms", { to: stripText(m[1]), text: stripText(m[2]) }, { free: true });
+    if (/^(?:read|check|show|any)\s+(?:me\s+)?(?:my\s+)?(?:new\s+|latest\s+|unread\s+)?(?:messages|notifications|texts)$/.test(lc)) return S("notifications", {});
+    if ((m = lc.match(/^(?:run|start|begin|activate|engage|initiate)\s+(?:the\s+|my\s+)?(.+?)\s+protocol$/)) || (m = lc.match(/^(good morning|good night|focus mode|focus|lockdown)$/)))
+      return S("protocol", { name: m[1].replace(/ mode$/, "") });
 
     // ---- groceries: into the cart (paying is always a separate step)
     if ((m = c.match(/^(?:add|put)\s+(.+?)\s+(?:to|in|into)\s+(?:my\s+|the\s+)?(?:(blinkit|zepto|instamart|bigbasket)\s+)?(?:cart|basket)(?:\s+(?:on|in|from)\s+(blinkit|zepto|instamart|bigbasket))?$/i)))

@@ -12,6 +12,7 @@ import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
 import { localTool, findLocal, localSummary, localEntries, localSpaces } from "./local.js";
 import { declare } from "./types.js";
+import { jarvisTools } from "./jarvis.js";
 
 const inr = n => "₹" + Number(n).toLocaleString("en-IN");
 const DEP = /\b(the eta|eta|delivery time|when (it|the food|the order) (arrives|comes)|the order|it arrives)\b/i;
@@ -489,18 +490,24 @@ export const TOOLS = [
   {
     name: "screen_act", kind: "screen", app: "screen",
     description: "Do ONE thing in the app in front: tap item n, type text into item n (a search bar that only opens its box when tapped is tapped first), scroll, go back, or press a key (enter searches or sends). Call screen_read first and again after the screen changes. Buttons that send, delete or spend ask the user first.",
-    inputSchema: S({ action: str("tap | type | scroll | back | key"), n: { type: "number", description: "item number from screen_read (tap, type)" }, text: str("what to type"), dir: str("scroll: up | down | left | right"), key: str("key: enter | tab | escape") }, ["action"]),
+    inputSchema: S({ action: str("tap | type | scroll | back | key | tap_at"), x: { type: "number", description: "tap_at: x in the screen_look picture" }, y: { type: "number", description: "tap_at: y in the screen_look picture" }, n: { type: "number", description: "item number from screen_read (tap, type)" }, text: str("what to type"), dir: str("scroll: up | down | left | right"), key: str("key: enter | tab | escape") }, ["action"]),
     title(a) {
       const f = screenFacts(a).screen, where = f.appName ? ` in ${f.appName}` : "";
       if (a.action === "tap") return `Tap ${f.label ? `"${cut(f.label, 40)}"` : "a button"}${where}`;
       if (a.action === "type") return `Type "${cut(a.text, 40)}"${where}`;
+      if (a.action === "tap_at") return `Tap a spot on the screen${where}`;
       if (a.action === "key") return `Press ${cut(a.key, 12)}${where}`;
       return `${a.action === "back" ? "Go back" : "Scroll " + (a.dir || "down")}${where}`;
     },
     check(a) {
-      need(["tap", "type", "scroll", "back", "key"].includes(a.action), "I can tap, type, scroll, go back or press a key.");
+      need(["tap", "type", "scroll", "back", "key", "tap_at"].includes(a.action), "I can tap, type, scroll, go back or press a key.");
       const last = rt.deviceHub?.last;
       need(last && Date.now() - last.at < 2 * 60e3, "I need to look at the screen first.");
+      if (a.action === "tap_at") {
+        const shot = rt.deviceHub.shot;
+        need(last.picture && shot && Date.now() - shot.at < 2 * 60e3, "I need to look at the screen picture first (screen_look).");
+        need(Number.isFinite(Number(a.x)) && Number.isFinite(Number(a.y)) && a.x >= 0 && a.y >= 0 && a.x < shot.w && a.y < shot.h, "That point isn't on the picture.");
+      }
       if (a.action === "tap" || a.action === "type") {
         const node = last.nodes.find(x => x.n === Number(a.n));
         need(node, "I can't find that item on the screen any more.");
@@ -515,7 +522,7 @@ export const TOOLS = [
     guard: a => screenFacts(a),
     async run(a) {
       const { app, device } = rt.deviceHub.last;
-      await onDevice("screen_act", { action: a.action, n: a.n, text: a.text, dir: a.dir, key: a.key && String(a.key).toLowerCase() }, device ? { device } : {});
+      await onDevice("screen_act", { action: a.action, n: a.n, text: a.text, dir: a.dir, key: a.key && String(a.key).toLowerCase(), ...(a.action === "tap_at" ? { x: Math.round(a.x), y: Math.round(a.y), w: rt.deviceHub.shot.w, h: rt.deviceHub.shot.h } : {}) }, device ? { device } : {});
       rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
       return { say: "Done.", app };
     },
@@ -523,6 +530,7 @@ export const TOOLS = [
 ];
 
 export const byName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
+for (const t of jarvisTools({ call: (...a) => call(...a), byName })) { TOOLS.push(t); byName[t.name] = t; }
 const ASKS = { read: "runs on its own", self: "runs on its own (only changes the user's own stuff)", send: "asks the user first", spend: "needs the user's fingerprint" };
 // A tool that lives on a connected app's own MCP server ("notion/search"). Same shape as the built-in ones.
 function remoteTool(full) {
@@ -556,7 +564,7 @@ export async function call(name, args = {}, { origin = "you", early = false, via
     tool.prep?.(a);
     tool.check?.(a);
   } catch (e) {
-    if (e instanceof Oops) return { ok: false, level: "need", say: e.message, title: tool.title(a), ...base };
+    if (e instanceof Oops || e.friendly) return { ok: false, level: "need", say: e.message, title: tool.title(a), ...base };
     throw e;
   }
   if (tool.passthrough) return tool.run(a, { origin, via });   // a doorway to another tool, which is checked and logged itself
@@ -624,6 +632,11 @@ export function stepToCall(step) {
     case "media": return ["media", { action: a.action }];
     case "volume": return ["volume", { dir: a.dir, level: a.level }];
     case "add_to_cart": return ["add_to_cart", { item: a.item, from: a.from }];
+    case "device": return ["device", { action: a.action, value: a.value, on: a.on }];
+    case "call": return ["call_person", { to: a.to }];
+    case "sms": return ["send_sms", { to: a.to, text: a.text }];
+    case "notifications": return ["notifications", {}];
+    case "protocol": return ["protocol_run", { name: a.name }];
     case "email": return ["send_email", { to: a.to, text: a.text }];
     case "draft_email": return ["draft_email", { to: a.to, text: a.text }];
     case "chase_unpaid": return ["chase_unpaid", {}];
