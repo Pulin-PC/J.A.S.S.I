@@ -244,7 +244,7 @@ fn exec(op: &str, args: &Value, policy: &Policy, cancel: &AtomicBool) -> Result<
 
 /// The app list, with each app's direct door if it has one ("blender", "mcp", "script").
 #[cfg(target_os = "macos")]
-fn listed_apps() -> Vec<Value> {
+pub fn listed_apps() -> Vec<Value> {
     platform::bundles()
         .into_iter()
         .map(|(a, path)| {
@@ -255,7 +255,7 @@ fn listed_apps() -> Vec<Value> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn listed_apps() -> Vec<Value> {
+pub fn listed_apps() -> Vec<Value> {
     platform::list_apps()
         .into_iter()
         .map(|a| {

@@ -101,7 +101,8 @@ pub fn jn_list_apps(webview: Webview, shell: State<Shell>) -> Value {
     if !shell.allows(&webview) {
         return fail("not_allowed");
     }
-    json!({ "ok": true, "apps": platform::list_apps(), "partial": false })
+    // Same list as the device line's list_apps: each app with the direct door it has, if any (local.rs).
+    json!({ "ok": true, "apps": ops::listed_apps(), "partial": false })
 }
 
 #[tauri::command(async)]
