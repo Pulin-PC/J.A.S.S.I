@@ -116,8 +116,8 @@ With a free Apple ID the app stops opening after 7 days; press **Run** again to 
 - **Everyone gets their own private J.A.S.S.I**: their own apps, wallet, money rules, approvals and diary (one Durable Object per person).
 - **First-time setup:** welcome → microphone and alerts → **connect your apps** (tick them; bank, UPI and ID apps stay locked) → **money rules** (sliders: auto-pay limit up to ₹5,000, daily limit) → try a first command.
 - **Real Google Calendar and Gmail** once you press *Connect*: events go into your real calendar, and "read my emails" reads your real inbox (read-only; the scam check still applies).
-- **⚙ Settings:** Account · Apps · Money rules · Brain (questions left today) · Voice · Invites (owner) · AI apps (your personal MCP link and key) · Diary & data.
-- **Brain limits:** the owner has no limit; invited people get 30 questions a day. Each person gets their own Claude Code process, so conversations never mix.
+- **⚙ Settings:** Account · Apps · Money rules · Brain · Voice · Invites (owner) · AI apps (your personal MCP link and key) · Diary & data.
+- **No brain limits:** everyone can ask as many questions as they like. Each person gets their own Claude Code process, so conversations never mix.
 - **Works on phones:** it's a web app. Use *Add to Home Screen* and it opens like an app.
 
 ## Run it

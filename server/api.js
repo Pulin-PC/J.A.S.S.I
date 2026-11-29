@@ -86,7 +86,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
     }
     // Start over with fresh demo data (keeps your apps and money rules).
     case "POST /api/reset": {
-      const keep = { settings: rt.state.settings, onboarded: rt.state.onboarded, brainUsed: rt.state.brainUsed, devices: rt.state.devices, scan: rt.state.scan, mcp: rt.state.mcp, mcpAuth: rt.state.mcpAuth };
+      const keep = { settings: rt.state.settings, onboarded: rt.state.onboarded, devices: rt.state.devices, scan: rt.state.scan, mcp: rt.state.mcp, mcpAuth: rt.state.mcpAuth };
       for (const k of Object.keys(rt.state)) delete rt.state[k];
       Object.assign(rt.state, freshState(), keep);
       rt.save();

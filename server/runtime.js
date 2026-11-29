@@ -36,7 +36,7 @@ export const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { timeZone: T
 
 export const DEFAULT_SETTINGS = { apps: {}, autoPayUnder: 5000, dailyCap: 10000 };
 export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], lastOrder: null, orders: [],
-  settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false, brainUsed: { date: today(), count: 0 } });
+  settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false });
 
 // ---------------------------------------------------------------- live event bus
 export function makeBus() {

@@ -267,7 +267,6 @@ export function openSettings(tab = "account") {
   if (tab === "brain") {
     const b = S.brain || {};
     el.innerHTML = `<div class="set-row"><span>Thinking brain<small>Claude Code, running on the owner's Mac. It answers questions and handles tasks the quick parser doesn't know.</small></span><span class="pill ${b.on ? "on" : "warn"}"><b></b>${b.on ? "Online" : "Offline"}</span></div>
-      <div class="set-row"><span>Questions left today<small>${b.limit ? `Invited people get ${b.limit} a day.` : "The owner has no daily limit."}</small></span><b class="big-n">${b.left == null ? "∞" : b.left}</b></div>
       <div class="set-row"><span>Works without the brain<small>Direct commands, Code Mode, payments, the brief and the diary all keep working when the brain is offline.</small></span></div>`;
   }
   if (tab === "voice") {
