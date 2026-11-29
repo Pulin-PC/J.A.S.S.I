@@ -176,7 +176,7 @@ export function moneyRules(el) {
     <div class="rule">
       <div class="rule-top"><span>Most it can spend in a day</span><b id="r-cap">${inr(st.dailyCap)}</b></div>
       <input type="range" id="s-cap" min="1000" max="50000" step="1000" value="${st.dailyCap}">
-      <small>After this, every payment needs your fingerprint, whatever the amount.</small>
+      <small>A hard stop: payments that would go over this are blocked, even with your fingerprint. Change it here if you need to.</small>
     </div>
     <div class="rule fixed"><span>🔒 Always on, can't be switched off</span><small>Messages to other people ask you first · Bank, UPI and ID apps stay locked · Instructions hidden in emails and websites are ignored</small></div>`;
   const save = async () => { await post("/api/settings", { autoPayUnder: +$("#s-auto").value, dailyCap: +$("#s-cap").value }); await ctx.refresh(); };

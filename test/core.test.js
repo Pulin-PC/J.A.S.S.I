@@ -77,7 +77,13 @@ test("guard: money rules", () => {
   const pay = (amount, extra = {}) => decide({ tool: "pay", kind: "pay", amount, ...extra }).level;
   assert.equal(pay(4999), "auto");
   assert.equal(pay(5000), "fingerprint");
-  assert.equal(pay(4000, { spentToday: 7000 }), "fingerprint");
+  // the daily limit is a hard stop, even for amounts a fingerprint would normally approve
+  assert.equal(pay(4000, { spentToday: 7000 }), "block");
+  assert.equal(pay(3000, { spentToday: 7000 }), "auto");          // exactly the limit is fine
+  assert.equal(pay(100000), "block");                              // ₹1,00,000 against the ₹10,000 default
+  assert.equal(pay(20000, { limits: { dailyCap: 30000 } }), "fingerprint");
+  assert.equal(pay(60000, { limits: { dailyCap: 999999 } }), "block");   // the setting can't go above ₹50,000
+  assert.equal(pay(300, { origin: "content", spentToday: 9900 }), "block");
   assert.equal(pay(300, { origin: "content" }), "fingerprint");
   assert.equal(pay(0), "block");
   assert.equal(pay(500000), "block");
