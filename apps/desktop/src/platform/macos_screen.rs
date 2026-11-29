@@ -596,8 +596,9 @@ impl InputWatch {
 
     pub fn user_acted(&self) -> bool {
         const HID_SYSTEM_STATE: i32 = 1;
-        // left / right / other mouse down, mouse moved, dragged, key down, modifier keys, scroll wheel
-        const EVENTS: [u32; 8] = [1, 3, 25, 5, 6, 10, 12, 22];
+        // left / right / other mouse down, dragged, key down, modifier keys, scroll wheel. Only moving the pointer
+        // doesn't count: a hand resting on the trackpad must not stop a message the user just said yes to.
+        const EVENTS: [u32; 7] = [1, 3, 25, 6, 10, 12, 22];
         let since = self.start.elapsed().as_secs_f64();
         EVENTS.iter().any(|t| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, *t) } < since)
     }

@@ -524,8 +524,10 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe extern "system" fn on_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     const LLMHF_INJECTED: u32 = 1;
     if code >= 0 {
+        const WM_MOUSEMOVE: usize = 0x0200;
         let event = &*(l.0 as *const MSLLHOOKSTRUCT);
-        if (event.flags & LLMHF_INJECTED) == 0 {
+        // Clicks and the wheel count; only moving the pointer doesn't (a hand on the mouse isn't "stop").
+        if (event.flags & LLMHF_INJECTED) == 0 && w.0 != WM_MOUSEMOVE {
             USER_ACTED.store(true, Ordering::SeqCst);
         }
     }

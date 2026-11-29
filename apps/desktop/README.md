@@ -79,7 +79,7 @@ Whatever the server asks:
 1. **Locked apps** are never opened, read or acted in. `setPolicy({ blockedApps })` adds to a built-in list (password managers); it can never shrink it.
 2. **Password boxes** never leave the device (`text` is empty) and cannot be typed into. Typing is also refused unless a text box has the keyboard (`not_editable`), so stray letters can never act as shortcuts in some other app.
 3. **System settings, permission prompts, sign-in prompts, installers and J.A.S.S.I's own window** are never acted on.
-4. While an action runs, an always-on-top **"J.A.S.S.I is working · Stop"** banner shows. Stop, the shortcut **Control + Option + Esc** (Ctrl + Alt + Esc on Windows), or simply moving the mouse or pressing a key cancels at once. After Stop, new actions are refused for 2 seconds so a queued one cannot slip through.
+4. While an action runs, an always-on-top **"J.A.S.S.I is working · Stop"** banner shows. Stop, the shortcut **Control + Option + Esc** (Ctrl + Alt + Esc on Windows), or simply clicking, scrolling or pressing a key cancels at once (only moving the pointer doesn't, so a hand resting on the trackpad never stops a message you just approved). After Stop, new actions are refused for 2 seconds so a queued one cannot slip through.
 5. One action at a time, 15 seconds at most, only while paired and allowed.
 6. HTTPS only (plain HTTP only to `localhost` in dev builds). The pairing token lives only in the Keychain / Windows Credential Manager, and a `401` from the server forgets it.
 7. Nothing read from the screen is stored or logged.
@@ -151,7 +151,7 @@ That check does not link, make an `.exe` or run anything. On a real PC, check at
 - it builds and the installer works; a `jassi://auth…` link reaches the running app;
 - `listApps()` lists the Start menu, and the app in front is recognised by the same id (so locked apps really are locked), including Store apps;
 - `screen_read` / `screen_act` in Notepad; a password box comes back empty and cannot be typed into; Settings and the UAC prompt are refused;
-- the banner shows, and Stop, Ctrl + Alt + Esc, and moving the mouse each cancel;
+- the banner shows, and Stop, Ctrl + Alt + Esc, and a click or key press each cancel;
 - the token is in Credential Manager; Windows Hello, speaking, listening and alerts work.
 
 Windows itself blocks one thing: a normal program cannot click or type into a window that runs "as administrator". Those actions fail with `failed`.

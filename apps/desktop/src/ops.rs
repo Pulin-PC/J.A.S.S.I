@@ -1,7 +1,7 @@
 //! Runs one device-channel op under the safety rules of docs/native-contract.md §4:
 //! locked apps, secure fields and protected screens are refused; the "J.A.S.S.I is working · Stop"
-//! banner is up while it runs; Stop, the stop shortcut, or the user touching the mouse or keyboard
-//! cancels at once; one op at a time, 15 seconds at most. Nothing read from the screen is stored or logged.
+//! banner is up while it runs; Stop, the stop shortcut, or the user clicking, scrolling or typing
+//! cancels at once (only moving the pointer doesn't); one op at a time, 15 seconds at most. Nothing read from the screen is stored or logged.
 
 use crate::policy::{self, Policy};
 use crate::shell::{self, Shell};
