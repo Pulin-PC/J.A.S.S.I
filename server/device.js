@@ -46,10 +46,11 @@ export function listDevices() {
   const seen = rt.deviceHub?.seen || new Map();
   return Object.values(rt.state.devices || {}).map(d => ({ id: d.id, platform: d.platform, name: d.name, online: Date.now() - (seen.get(d.id) || 0) < ONLINE_MS }));
 }
-function onlineDevice() {
+function onlineDevice(platform = "") {
   const hub = rt.deviceHub;
   let best = null;
   for (const d of Object.values(rt.state.devices || {})) {
+    if (platform && d.platform !== platform) continue;   // a local app lives on one kind of device
     const at = hub.seen.get(d.id) || 0;
     if (Date.now() - at < ONLINE_MS && (!best || at > best.at)) best = { id: d.id, at };
   }
@@ -85,9 +86,9 @@ export function deviceResult(device, { id, ok, data, error } = {}) {
 }
 
 // ---------------------------------------------------------------- the brain's side
-export function deviceOp(op, args = {}, timeoutMs = 20000) {
+export function deviceOp(op, args = {}, timeoutMs = 20000, { platform = "" } = {}) {
   const hub = rt.deviceHub;
-  const dev = onlineDevice();
+  const dev = onlineDevice(platform);
   if (!dev) return Promise.resolve({ ok: false, error: "offline" });
   const id = "op_" + rand(9);
   return new Promise(resolve => {

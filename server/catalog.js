@@ -2,6 +2,8 @@
 // Looking an app up here takes no time and no AI. Tiers, best first:
 //   official  the company's own MCP server            api     the company's own API (J.A.S.S.I plug)
 //   link      J.A.S.S.I fills it in, you tap the last button
+//   local     an app on your computer with its own door (MCP add-on, local MCP server, scripting dictionary):
+//             the desktop app connects it when you turn it on, and J.A.S.S.I works it directly (server/local.js)
 //   screen    J.A.S.S.I's custom plug: it works the app on screen for you (needs the native app + your OK)
 //   avoid     real legal risk, not offered             locked  money, ID, passwords, health, system: never touched
 //   skip      nothing useful to connect
@@ -40,6 +42,11 @@ const KNOWN = [
 import { officialFor } from "./mcpclient.js";
 
 const norm = s => String(s || "").trim();
+const LOCAL_HOW = {
+  blender: "Connects directly · Blender's own MCP add-on",
+  mcp: "Connects directly · the app's own MCP server",
+  script: "Connects directly · works the app without the screen",
+};
 
 export function lockedReason(app) {
   const id = norm(app?.id).toLowerCase(), name = norm(app?.name);
@@ -54,14 +61,20 @@ export function classify(app, platform = "") {
   const why = lockedReason({ id, name });
   if (why) return { ...base, tier: "locked", how: "Locked: " + why };
   const mcp = officialFor(name);   // the company's own MCP server, when J.A.S.S.I can sign in to it
-  for (const [pat, tier, how, extra] of KNOWN) if (pat.test(name)) return { ...base, tier, how, ...(extra || {}), ...(mcp ? { mcp } : {}) };
+  // An app on this computer with a door of its own (the desktop app reports it): J.A.S.S.I works it directly.
+  const local = LOCAL_HOW[app?.local] ? app.local : "";
+  for (const [pat, tier, how, extra] of KNOWN) if (pat.test(name)) {
+    if (local && tier !== "skip" && tier !== "avoid") break;
+    return { ...base, tier, how, ...(extra || {}), ...(mcp ? { mcp } : {}) };
+  }
+  if (local) return { ...base, tier: "local", local, how: LOCAL_HOW[local] };
   if (mcp) return { ...base, tier: "official", how: "Official MCP", mcp };
   // No official route: J.A.S.S.I's own plug works the app on screen. iPhones don't allow that.
   return platform === "ios" ? { ...base, tier: "skip", how: "No connection on iPhone yet" }
     : { ...base, tier: "screen", how: "J.A.S.S.I plug · works the app on screen (beta)" };
 }
 
-const ORDER = { official: 0, api: 1, link: 2, screen: 3, avoid: 4, locked: 5, skip: 6 };
+const ORDER = { official: 0, local: 1, api: 2, link: 3, screen: 4, avoid: 5, locked: 6, skip: 7 };
 export function classifyAll(apps, platform = "") {
   const seen = new Set(), out = [];
   for (const a of Array.isArray(apps) ? apps.slice(0, 500) : []) {

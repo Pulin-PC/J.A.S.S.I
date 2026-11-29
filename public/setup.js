@@ -106,11 +106,12 @@ export async function scanDevice() {
   if (!native) return null;
   const r = await native.listApps().catch(() => null);
   if (!r?.ok) return null;
-  const d = await post("/api/device/apps", { platform: native.platform, partial: !!r.partial, apps: (r.apps || []).map(a => ({ id: a.id, name: a.name })) });
+  const d = await post("/api/device/apps", { platform: native.platform, partial: !!r.partial, apps: (r.apps || []).map(a => ({ id: a.id, name: a.name, local: a.local || "" })) });
   await ctx.refresh();
   native.setPolicy({ blockedApps: (d.scan?.apps || []).filter(a => a.tier === "locked").map(a => a.id) });   // the device refuses these too
   return d.scan;
 }
+const connecting = new Set();   // local apps being connected right now
 export function deviceApps(el) {
   if (!native) { el.innerHTML = ""; return; }
   const S = ctx.getS(), scan = S.scan, where = PLATFORM_NAME[native.platform] || "device";
@@ -121,6 +122,12 @@ export function deviceApps(el) {
   el.innerHTML = `<h4 class="tiles-h">On this ${where} <small>${scan.apps.length} apps found${scan.partial ? " (iPhones only let me see well-known apps)" : ""}</small></h4>
     <div class="tiles">${rows.map(a => {
       const locked = a.tier === "locked", off = a.tier === "avoid";
+      const L = a.tier === "local" ? (S.local || {})[a.id] : null, busy = connecting.has(a.id);
+      if (a.tier === "local") {
+        const isOn = !!L?.on || busy;
+        const note = busy ? "Connecting… I'm opening it in the background" : L?.on && L.error ? esc(L.error) : L?.on ? `✓ Connected${L.version ? " · " + esc(L.version) : ""} · I work it directly, no screen needed` : esc(a.how);
+        return `<div class="tile ${isOn && !L?.error ? "is-on" : ""}"><span class="t-ic">${esc(a.name[0] || "?")}</span><span class="t-txt"><b>${esc(a.name)}</b><small>${note}</small></span><label class="switch"><input type="checkbox" data-local="${esc(a.id)}" ${isOn ? "checked" : ""} ${busy ? "disabled" : ""}><i></i></label></div>`;
+      }
       const ctl = locked ? `<span class="lock">🔒 Locked</span>` : off ? `<span class="lock">Not offered</span>`
         : a.mcp ? (S.connections?.servers.some(x => x.id === a.mcp) ? `<span class="pill-s">✓ Connected</span>` : `<button class="mini on" data-mcon="${esc(a.mcp)}">Connect</button>`)
         : a.plug ? `<span class="pill-s">${esc(builtIn[a.plug] || "Built in")} ↑</span>`
@@ -129,9 +136,20 @@ export function deviceApps(el) {
       const note = locked ? esc(cap(a.how.replace("Locked: ", ""))) + ". I never open these." : a.mcp ? "Official connection · sign in with your own account" : a.plug ? "Uses the connection above" : esc(a.how);
       return `<div class="tile ${locked || off ? "locked" : ""} ${on[a.id] !== false ? "is-on" : ""}"><span class="t-ic">${esc(a.name[0] || "?")}</span><span class="t-txt"><b>${esc(a.name)}</b><small>${note}</small></span>${ctl}</div>`;
     }).join("")}</div>
-    <p class="ob-foot">${canScreen ? "For apps with a switch, I work the app on your screen, the way you would. You see a banner while I work and can stop me any time. Buttons that send, delete or pay always ask you first." : ""}${hidden ? ` ${hidden} other ${hidden === 1 ? "app isn't" : "apps aren't"} shown.` : ""}</p>
+    <p class="ob-foot">${rows.some(a => a.tier === "local") ? "Apps that say \"Connects directly\" are worked straight through their own connection, fast and without the screen: turn one on and I set it up. " : ""}${canScreen ? "For other apps with a switch, I work the app on your screen, the way you would. You see a banner while I work and can stop me any time. Buttons that send, delete or pay always ask you first." : ""}${hidden ? ` ${hidden} other ${hidden === 1 ? "app isn't" : "apps aren't"} shown.` : ""}</p>
     <button class="ghost small" id="dev-rescan">Look again</button>`;
   el.onchange = async e => {
+    const lid = e.target.dataset.local;
+    if (lid) {
+      // Turning it on is all the user does: the desktop app opens the app in the background and connects it.
+      if (!e.target.checked) { await post("/api/local/disconnect", { id: lid }); await ctx.refresh(); return deviceApps(el); }
+      connecting.add(lid); deviceApps(el);
+      const r = await post("/api/local/connect", { id: lid }).catch(() => ({ ok: false, say: "I couldn't reach your computer." }));
+      connecting.delete(lid);
+      await ctx.refresh(); deviceApps(el);
+      ctx.toast(r.ok ? "Connected" : "Not connected yet", r.say || "");
+      return;
+    }
     const id = e.target.dataset.screen;
     if (!id) return;
     await post("/api/settings", { screenApps: { [id]: e.target.checked } });

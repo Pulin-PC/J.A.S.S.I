@@ -20,6 +20,7 @@ export const screenRisk = label => (SPEND.test(label) ? "spend" : COMMIT.test(la
 // kinds: read · self (changes only your own stuff) · link (fills an app, you tap the last button)
 //        send (reaches other people) · pay (moves money) · script (Code Mode: each inner call is checked again)
 //        screen (works an app on your device: one tap, one line of typing, one scroll)
+//        commit (a local app's script that saves, closes or deletes: asks first)
 // origin: you (voice/typed) · brain (AI acting for you) · content (AI after reading emails/pages) · mcp (another AI app)
 // screen: { app, appName, locked, allowed, action, label, key, session } - facts about the step, filled in by the server
 export function decide({ tool, kind, args = {}, amount = 0, origin = "you", blockedApps = [], spentToday = 0, limits = {}, screen = null }) {
@@ -60,6 +61,9 @@ export function decide({ tool, kind, args = {}, amount = 0, origin = "you", bloc
 
   // A connected app's tool that can move money: the amount can't be checked from here, so it always needs a fingerprint.
   if (kind === "spend") return { level: "fingerprint", reason: "this can spend money" };
+
+  // A local app's script that can save over, close or delete things (decided from the code itself).
+  if (kind === "commit") return { level: "confirm", reason: "this can save over, close or delete things for good" };
 
   if (kind === "send") {
     if (origin === "content") return { level: "fingerprint", reason: "a message to other people, started by something I read" };

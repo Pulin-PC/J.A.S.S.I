@@ -11,7 +11,7 @@ const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const toolList = () => [
   ...TOOLS.map(t => ({ name: t.name, description: t.description + ` [guard kind: ${t.kind}]`, inputSchema: t.inputSchema })),
-  ...(rt.runScript ? [{ name: "run_script", description: "Code Mode: run one async JS snippet that calls several J.A.S.S.I tools (`const r = await tools.<name>({...})`, each result has {ok, say, ...}). Each call passes the safety guard. End with `return done()`.",
+  ...(rt.runScript ? [{ name: "run_script", description: "Code Mode: run one async JS snippet that calls several J.A.S.S.I tools at once (`const r = await tools.<name>({...})`, each result has {ok, say, ...}). Apps connected on the user's computer have their own namespace (see connections): `const r = await blender.run_python({ code: \"import bpy\\nbpy.ops.mesh.primitive_cube_add()\\nresult = {'ok': True}\" })` or `await keynote.run({ code: 'return app.documents().length' })`, and each returns {ok, say, result}. Use it for anything with more than one step in those apps: one script instead of many calls. Every call still passes the safety guard. End with `return done()` (or `return done('what to say')`).",
     inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] } }] : []),
 ];
 

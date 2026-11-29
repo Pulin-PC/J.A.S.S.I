@@ -9,6 +9,7 @@ import { LIMITS } from "./guard.js";
 import { pairDevice, unpairDevice, deviceFor, listDevices, nextOp, deviceResult } from "./device.js";
 import { classifyAll } from "./catalog.js";
 import { connectStart, connectFinish, disconnect, connectionsView } from "./mcpclient.js";
+import { connectLocal, disconnectLocal, localView } from "./local.js";
 
 const J = (status, obj) => ({ status, type: "application/json", body: JSON.stringify(obj) });
 const parse = t => { try { return JSON.parse(t || "{}") || {}; } catch { return {}; } };
@@ -29,7 +30,7 @@ export async function snapshot() {
     brain: await brainInfo(),
     tools: TOOLS.map(t => ({ name: t.name, kind: t.kind, app: t.app })),
     diaryDir: rt.diaryLabel, host: rt.host,
-    devices: listDevices(), scan: rt.state.scan || null, connections: connectionsView(),
+    devices: listDevices(), scan: rt.state.scan || null, connections: connectionsView(), local: localView(), codeMode: !!rt.runScript,
   };
 }
 
@@ -86,7 +87,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
     }
     // Start over with fresh demo data (keeps your apps and money rules).
     case "POST /api/reset": {
-      const keep = { settings: rt.state.settings, onboarded: rt.state.onboarded, devices: rt.state.devices, scan: rt.state.scan, mcp: rt.state.mcp, mcpAuth: rt.state.mcpAuth };
+      const keep = { settings: rt.state.settings, onboarded: rt.state.onboarded, devices: rt.state.devices, scan: rt.state.scan, mcp: rt.state.mcp, mcpAuth: rt.state.mcpAuth, local: rt.state.local };
       for (const k of Object.keys(rt.state)) delete rt.state[k];
       Object.assign(rt.state, freshState(), keep);
       rt.save();
@@ -100,6 +101,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
       rt.state.scan = { at: Date.now(), platform: String(b.platform || "").slice(0, 12), partial: !!b.partial, apps };
       const st = rt.state.settings;
       for (const id of Object.keys(st.screenApps || {})) if (!apps.some(a => a.id === id && a.tier === "screen")) delete st.screenApps[id];   // gone or re-classified
+      for (const id of Object.keys(rt.state.local || {})) if (!apps.some(a => a.id === id && a.tier === "local")) delete rt.state.local[id];
       rt.save();
       return J(200, { ok: true, scan: rt.state.scan });
     }
@@ -108,6 +110,9 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
       try { return J(200, await connectStart({ id: String(b.id || ""), url: String(b.url || ""), name: String(b.name || ""), app: String(b.app || "") })); }
       catch (e) { return J(200, { ok: false, say: e.friendly ? e.message : "I couldn't connect that. Check the link and try again." }); }
     case "POST /api/mcp/disconnect": return J(200, { ok: disconnect(String(b.id || "")) });
+    // ---- apps on your own computer (Blender, Keynote, Unity…): the switch connects them, the desktop app does the rest
+    case "POST /api/local/connect": return J(200, await connectLocal(String(b.id || "")));
+    case "POST /api/local/disconnect": return J(200, { ok: disconnectLocal(String(b.id || "")) });
     case "POST /api/step": {
       const c = stepToCall(b.step || {});
       if (!c) return J(200, { ok: false, say: "I didn't get that." });

@@ -9,6 +9,8 @@
   "assets": { "directory": "./public", "binding": "ASSETS" },
   // Workers AI: speech-to-text (Whisper) for /api/transcribe, used by the Windows app's mic.
   "ai": { "binding": "AI" },
+  // Code Mode: the AI's scripts run in their own isolated Worker (worker/codemode.js)
+  "worker_loaders": [{ "binding": "LOADER" }],
   "durable_objects": {
     "bindings": [
       { "name": "HUB", "class_name": "JassiHub" },
