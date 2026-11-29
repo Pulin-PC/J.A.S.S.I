@@ -75,9 +75,15 @@ pub fn scriptable_at(bundle: &Path) -> bool {
     yes("NSAppleScriptEnabled") || d.get("OSAScriptingDefinition").is_some()
 }
 
-/// `Some(scriptable)` when the app is installed, `None` when it isn't.
-pub fn app_scriptable(id: &str) -> Option<bool> {
-    app_path(id).map(|p| scriptable_at(&p))
+/// `Some((scriptable, program))` when the app is installed, `None` when it isn't. (The program path is a
+/// Windows thing: apps here are known by bundle id.)
+pub fn app_door_facts(id: &str) -> Option<(bool, String)> {
+    app_path(id).map(|p| (scriptable_at(&p), String::new()))
+}
+
+/// Open an app in the background and hidden, so the user stays where they are.
+pub fn launch_quiet(id: &str) {
+    let _ = Command::new("/usr/bin/open").args(["-g", "-j", "-b", id]).status();
 }
 
 /// Whether the app is open right now.

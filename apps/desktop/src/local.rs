@@ -27,11 +27,12 @@ const MAX_OUT: usize = 60_000;
 pub const BLENDER_ID: &str = "org.blenderfoundation.blender";
 const BLENDER_PORT: u16 = 9876;
 
-/// Apps with their own MCP server on this computer: (bundle id prefix, name, fixed loopback url).
+/// Apps with their own MCP server on this computer: (Mac bundle id prefix, Windows program name, fixed loopback url).
 const MCP_APPS: &[(&str, &str, &str)] = &[
-    ("com.unity3d.unityeditor", "Unity", "http://127.0.0.1:8080/mcp"),
-    ("com.figma.desktop", "Figma", "http://127.0.0.1:3845/mcp"),
+    ("com.unity3d.unityeditor", "\\unity.exe", "http://127.0.0.1:8080/mcp"),
+    ("com.figma.desktop", "\\figma.exe", "http://127.0.0.1:3845/mcp"),
 ];
+const BLENDER_EXE: &str = "\\blender.exe";
 
 /// Talking to other people's apps by script always asks first on the server; these also can't be scripted at all
 /// (they would let a script reach the whole computer).
@@ -41,18 +42,27 @@ const NO_SCRIPT: &[&str] = &[
 ];
 
 /// What kind of door an app has, for the app list ("" = none, J.A.S.S.I can only work it on screen).
-pub fn kind_for(id: &str, scriptable: bool) -> &'static str {
+/// `exe` is the program behind a Windows Start-menu entry (lower case), "" on a Mac.
+pub fn kind_for(id: &str, exe: &str, scriptable: bool) -> &'static str {
     let id = id.trim().to_lowercase();
-    if id == BLENDER_ID {
+    if is_blender(&id, exe) {
         return "blender";
     }
-    if MCP_APPS.iter().any(|(p, _, _)| id.starts_with(p)) {
+    if mcp_app(&id, exe).is_some() {
         return "mcp";
     }
     if scriptable && !NO_SCRIPT.contains(&id.as_str()) {
         return "script";
     }
     ""
+}
+
+fn is_blender(id: &str, exe: &str) -> bool {
+    id == BLENDER_ID || exe.ends_with(BLENDER_EXE)
+}
+
+fn mcp_app(id: &str, exe: &str) -> Option<&'static str> {
+    MCP_APPS.iter().find(|(p, w, _)| id.starts_with(p) || (!exe.is_empty() && exe.ends_with(w))).map(|(_, _, u)| *u)
 }
 
 fn arg<'a>(args: &'a Value, k: &str) -> &'a str {
@@ -74,7 +84,7 @@ fn checked_id(args: &Value, policy: &Policy) -> Result<String, &'static str> {
 pub fn connect(args: &Value, policy: &Policy) -> Result<Value, &'static str> {
     let id = checked_id(args, policy)?;
     match kind_of(&id)? {
-        "blender" => blender_connect(),
+        "blender" => blender_connect(&id),
         "mcp" => mcp_connect(&id),
         _ => script_connect(&id),
     }
@@ -88,7 +98,7 @@ pub fn call(args: &Value, policy: &Policy) -> Result<Value, &'static str> {
             let code = arg(args, "code");
             python_fence(code)?;
             if !port_open(BLENDER_PORT) {
-                blender_connect()?;
+                blender_connect(&id)?;
             }
             let r = blender_exec(code, false, CALL_SECS)?;
             Ok(json!({ "kind": "blender", "response": r }))
@@ -110,8 +120,8 @@ pub fn call(args: &Value, policy: &Policy) -> Result<Value, &'static str> {
 }
 
 fn kind_of(id: &str) -> Result<&'static str, &'static str> {
-    let scriptable = crate::platform::app_scriptable(id).ok_or("not_found")?;
-    match kind_for(id, scriptable) {
+    let (scriptable, exe) = crate::platform::app_door_facts(id).ok_or("not_found")?;
+    match kind_for(id, &exe, scriptable) {
         "" => Err("no_door"),
         k => Ok(k),
     }
@@ -218,9 +228,9 @@ fn blender_exec(code: &str, strict: bool, secs: u64) -> Result<Value, &'static s
 const BLENDER_HELLO: &str = "import bpy\nresult = {'version': bpy.app.version_string, 'file': bpy.path.basename(bpy.data.filepath) or 'untitled', \
 'scene': bpy.context.scene.name, 'objects': [o.name for o in bpy.context.scene.objects][:40], 'count': len(bpy.context.scene.objects)}";
 
-fn blender_connect() -> Result<Value, &'static str> {
+fn blender_connect(id: &str) -> Result<Value, &'static str> {
     if !port_open(BLENDER_PORT) {
-        blender_open()?;
+        blender_open(id)?;
     }
     let r = blender_exec(BLENDER_HELLO, true, 10)?;
     if r.get("status").and_then(|v| v.as_str()) != Some("ok") {
@@ -229,14 +239,13 @@ fn blender_connect() -> Result<Value, &'static str> {
     Ok(json!({ "kind": "blender", "info": r.get("result").cloned().unwrap_or(Value::Null) }))
 }
 
-#[cfg(target_os = "macos")]
-fn blender_open() -> Result<(), &'static str> {
-    if crate::platform::app_running(BLENDER_ID) {
+fn blender_open(id: &str) -> Result<(), &'static str> {
+    if crate::platform::app_running(id) {
         // Already open with its door shut: only the user can turn it on in a running Blender.
         return Err("bridge_off");
     }
     let module = blender_module().or_else(|| {
-        blender_install();
+        blender_install(id);
         blender_module()
     });
     let module = module.ok_or("addon_missing")?;
@@ -257,14 +266,7 @@ fn blender_open() -> Result<(), &'static str> {
          bpy.app.timers.register(_jassi, first_interval=0.3)",
         m = module
     );
-    let ok = Command::new("/usr/bin/open")
-        .args(["-g", "-b", BLENDER_ID, "--args", "--online-mode", "--python-expr", &expr])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        return Err("not_found");
-    }
+    launch_blender(id, &expr)?;
     if wait_port(BLENDER_PORT, CONNECT_SECS - 5) {
         Ok(())
     } else {
@@ -272,22 +274,55 @@ fn blender_open() -> Result<(), &'static str> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn blender_open() -> Result<(), &'static str> {
-    Err("bridge_off")
+/// Mac: through `open`, in the background. Windows: start blender.exe straight away (it opens its own window).
+#[cfg(target_os = "macos")]
+fn launch_blender(_id: &str, expr: &str) -> Result<(), &'static str> {
+    let ok = Command::new("/usr/bin/open")
+        .args(["-g", "-b", BLENDER_ID, "--args", "--online-mode", "--python-expr", expr])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    ok.then_some(()).ok_or("not_found")
 }
 
-/// `bl_ext.<repo>.mcp` for the installed Blender Lab MCP add-on, in the Blender version that is installed.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
+fn launch_blender(id: &str, expr: &str) -> Result<(), &'static str> {
+    let bin = blender_bin(id).ok_or("not_found")?;
+    Command::new(bin).args(["--online-mode", "--python-expr", expr]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|_| "not_found")
+}
+
+/// The Blender program itself, for running its command line.
+fn blender_bin(id: &str) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = id;
+        return crate::platform::app_path(BLENDER_ID).map(|p| p.join("Contents/MacOS/Blender"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (_, exe) = crate::platform::app_door_facts(id)?;
+        let p = std::path::PathBuf::from(exe);
+        return p.is_file().then_some(p);
+    }
+}
+
+/// Where Blender keeps its settings and add-ons, one folder per version.
+fn blender_config_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    return std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Library/Application Support/Blender"));
+    #[cfg(not(target_os = "macos"))]
+    return std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("Blender Foundation").join("Blender"));
+}
+
+/// `bl_ext.<repo>.mcp` for the installed Blender Lab MCP add-on, in the newest Blender version that has it.
 fn blender_module() -> Option<String> {
-    let home = std::env::var_os("HOME")?;
-    let base = std::path::Path::new(&home).join("Library/Application Support/Blender");
+    let base = blender_config_dir()?;
     let mut versions: Vec<_> = std::fs::read_dir(&base).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     versions.sort();
     for v in versions.iter().rev() {
         let Ok(repos) = std::fs::read_dir(v.join("extensions")) else { continue };
         for repo in repos.flatten() {
-            let manifest = repo.path().join("mcp/blender_manifest.toml");
+            let manifest = repo.path().join("mcp").join("blender_manifest.toml");
             if let Ok(text) = std::fs::read_to_string(&manifest) {
                 if text.contains("id = \"mcp\"") && text.contains("Blender Lab") {
                     return Some(format!("bl_ext.{}.mcp", repo.file_name().to_string_lossy()));
@@ -299,12 +334,11 @@ fn blender_module() -> Option<String> {
 }
 
 /// First time only: install the add-on from Blender's own Lab extension repository, in the background.
-#[cfg(target_os = "macos")]
-fn blender_install() {
-    let Some(app) = crate::platform::app_path(BLENDER_ID) else { return };
-    let bin = app.join("Contents/MacOS/Blender");
+fn blender_install(id: &str) {
+    let Some(bin) = blender_bin(id) else { return };
     let mut child = match Command::new(bin)
         .args(["--background", "--online-mode", "--command", "extension", "install", "--sync", "--enable", "mcp"])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -320,7 +354,8 @@ fn blender_install() {
 static SESSIONS: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
 
 fn mcp_url(id: &str) -> Result<&'static str, &'static str> {
-    MCP_APPS.iter().find(|(p, _, _)| id.starts_with(p)).map(|(_, _, u)| *u).ok_or("no_door")
+    let (_, exe) = crate::platform::app_door_facts(id).unwrap_or_default();
+    mcp_app(id, &exe).ok_or("no_door")
 }
 
 fn mcp_port(url: &str) -> u16 {
@@ -398,8 +433,7 @@ fn mcp_rpc(id: &str, method: &str, params: Value, secs: u64) -> Result<Value, &'
 fn mcp_connect(id: &str) -> Result<Value, &'static str> {
     let url = mcp_url(id)?;
     if !port_open(mcp_port(url)) {
-        #[cfg(target_os = "macos")]
-        let _ = Command::new("/usr/bin/open").args(["-g", "-b", id]).status();
+        crate::platform::launch_quiet(id);
         if !wait_port(mcp_port(url), CONNECT_SECS - 5) {
             return Err("bridge_off");
         }
@@ -486,8 +520,7 @@ fn script_connect(id: &str) -> Result<Value, &'static str> {
     }
     let path = crate::platform::app_path(id).ok_or("not_found")?;
     if !crate::platform::app_running(id) {
-        // Open it in the background and hidden, so the user stays where they are.
-        let _ = Command::new("/usr/bin/open").args(["-g", "-j", "-b", id]).status();
+        crate::platform::launch_quiet(id);   // in the background and hidden, so the user stays where they are
     }
     // A first harmless request: this is when macOS asks "J.A.S.S.I wants to control …" (once per app).
     // `name()` is answered without asking the app, so also ask it something real (its windows): that is the Apple Event
@@ -547,6 +580,7 @@ fn dictionary(path: &std::path::Path) -> String {
 }
 
 /// osascript prints what `run()` returns: our JSON text. Parse it back into a value.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_out(out: &str) -> Value {
     let out = out.trim();
     match serde_json::from_str::<Value>(out) {
@@ -556,6 +590,7 @@ fn parse_out(out: &str) -> Value {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn summarize_sdef(xml: &str) -> String {
     static TAG: OnceLock<Regex> = OnceLock::new();
     static ATTR: OnceLock<Regex> = OnceLock::new();
@@ -632,11 +667,15 @@ mod tests {
 
     #[test]
     fn kinds() {
-        assert_eq!(kind_for("org.blenderfoundation.blender", false), "blender");
-        assert_eq!(kind_for("com.unity3d.UnityEditor5.x", false), "mcp");
-        assert_eq!(kind_for("com.apple.iwork.keynote", true), "script");
-        assert_eq!(kind_for("com.apple.terminal", true), "");
-        assert_eq!(kind_for("com.example.plain", false), "");
+        assert_eq!(kind_for("org.blenderfoundation.blender", "", false), "blender");
+        assert_eq!(kind_for("com.unity3d.UnityEditor5.x", "", false), "mcp");
+        assert_eq!(kind_for("com.apple.iwork.keynote", "", true), "script");
+        assert_eq!(kind_for("com.apple.terminal", "", true), "");
+        assert_eq!(kind_for("com.example.plain", "", false), "");
+        // Windows: the Start-menu id is whatever Windows made up; the program decides.
+        assert_eq!(kind_for("{6d809377-6af0-444b-8957-a3773f02200e}\\blender foundation\\blender 5.2\\blender.exe", "c:\\program files\\blender foundation\\blender 5.2\\blender.exe", false), "blender");
+        assert_eq!(kind_for("com.squirrel.figma.figma", "c:\\users\\me\\appdata\\local\\figma\\figma.exe", false), "mcp");
+        assert_eq!(kind_for("microsoft.windowsnotepad_8wekyb3d8bbwe!app", "", false), "");
     }
 
     #[test]

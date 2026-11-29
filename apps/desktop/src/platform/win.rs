@@ -97,15 +97,31 @@ pub fn list_apps() -> Vec<AppInfo> {
 // ---------------------------------------------------------------- permissions
 
 /// Windows lets any desktop program use UI Automation: there is nothing to ask for.
-/// Local connectors on Windows: apps are known by their Start-menu id; only apps with their own local server
-/// (Blender's add-on, Unity, Figma) connect directly. Script dictionaries are a Mac thing.
-pub fn app_scriptable(id: &str) -> Option<bool> {
+/// Local connectors on Windows: apps are known by their Start-menu id, and the program behind it tells which
+/// ones have a door of their own (blender.exe, unity.exe, figma.exe). Script dictionaries are a Mac thing.
+pub fn app_door_facts(id: &str) -> Option<(bool, String)> {
     let id = id.trim().to_lowercase();
-    START_APPS.lock().unwrap().iter().any(|a| a.aumid.to_lowercase() == id).then_some(false)
+    start_apps().into_iter().find(|a| a.aumid.to_lowercase() == id).map(|a| (false, a.exe))
 }
 
-pub fn app_running(_id: &str) -> bool {
-    false
+/// Whether the program behind this Start-menu entry is running right now.
+pub fn app_running(id: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some((_, exe)) = app_door_facts(id) else { return false };
+    let Some(file) = std::path::Path::new(&exe).file_name().map(|f| f.to_string_lossy().into_owned()) else { return false };
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {file}"), "/NH", "/FO", "CSV"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flashing up
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&format!("\"{}\"", file.to_lowercase())))
+        .unwrap_or(false)
+}
+
+/// Start an app without waiting for it to come to the front.
+pub fn launch_quiet(id: &str) {
+    if let Some(app) = start_apps().into_iter().find(|a| a.aumid.eq_ignore_ascii_case(id)) {
+        let _ = open::that_detached(format!("shell:AppsFolder\\{}", app.aumid));
+    }
 }
 
 pub fn screen_state() -> &'static str {

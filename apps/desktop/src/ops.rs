@@ -181,7 +181,7 @@ fn listed_apps() -> Vec<Value> {
     platform::bundles()
         .into_iter()
         .map(|(a, path)| {
-            let kind = local::kind_for(&a.id, platform::scriptable_at(&path));
+            let kind = local::kind_for(&a.id, "", platform::scriptable_at(&path));
             json!({ "id": a.id, "name": a.name, "local": kind })
         })
         .collect()
@@ -189,7 +189,13 @@ fn listed_apps() -> Vec<Value> {
 
 #[cfg(not(target_os = "macos"))]
 fn listed_apps() -> Vec<Value> {
-    platform::list_apps().into_iter().map(|a| { let kind = local::kind_for(&a.id, false); json!({ "id": a.id, "name": a.name, "local": kind }) }).collect()
+    platform::list_apps()
+        .into_iter()
+        .map(|a| {
+            let exe = platform::app_door_facts(&a.id).map(|(_, e)| e).unwrap_or_default();
+            json!({ "id": a.id, "name": a.name, "local": local::kind_for(&a.id, &exe, false) })
+        })
+        .collect()
 }
 
 #[cfg(test)]
