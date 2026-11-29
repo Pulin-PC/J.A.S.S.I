@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>J.A.S.S.I works apps you turn on (like Keynote or Music) directly, only when you ask.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>J.A.S.S.I listens only while you are talking to it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

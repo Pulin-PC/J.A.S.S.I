@@ -21,6 +21,7 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 url = "2"
 open = "5"
 # native-tls = the OS's own TLS (Secure Transport / SChannel): nothing to cross-compile for Windows.

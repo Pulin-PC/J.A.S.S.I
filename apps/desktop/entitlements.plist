@@ -6,5 +6,9 @@
 	     microphone without even asking, and listening (speech-to-text) cannot work. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- Apps the user turns on under "On this Mac" (Keynote, Music…) are worked through their scripting
+	     dictionary (src/local.rs). With the hardened runtime, macOS refuses Apple Events without this line. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>

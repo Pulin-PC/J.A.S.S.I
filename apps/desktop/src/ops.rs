@@ -5,7 +5,7 @@
 
 use crate::policy::{self, Policy};
 use crate::shell::{self, Shell};
-use crate::{banner, config, platform};
+use crate::{banner, config, local, platform};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -56,7 +56,21 @@ fn tell_stopped(app: &AppHandle) {
 
 pub fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
     if op == "list_apps" {
-        return Ok(json!({ "ok": true, "apps": platform::list_apps(), "partial": false }));
+        return Ok(json!({ "ok": true, "apps": listed_apps(), "partial": false }));
+    }
+    // Local connectors talk to an app's own door (local.rs): no screen, no banner, no Accessibility needed,
+    // and moving the mouse doesn't stop them. Still only while paired, and never for locked apps.
+    if matches!(op, "local_connect" | "local_call") {
+        let shell = app.state::<Shell>();
+        if !*shell.paired.lock().unwrap() {
+            return Err("not_paired".into());
+        }
+        if shell.control.holding() {
+            return Err("stopped".into());
+        }
+        let policy = shell.policy.read().unwrap().clone();
+        let out = if op == "local_connect" { local::connect(args, &policy) } else { local::call(args, &policy) };
+        return out.map_err(String::from);
     }
     // "dev_wait" exists in dev builds only: an op that never finishes, to show the 15 second limit.
     if !(matches!(op, "screen_read" | "screen_act" | "open_app") || (config::DEV && op == "dev_wait")) {
@@ -158,5 +172,32 @@ fn exec(op: &str, args: &Value, policy: &Policy, cancel: &AtomicBool) -> Result<
             Err("stopped")
         }
         _ => Err("unknown_op"),
+    }
+}
+
+/// The app list, with each app's direct door if it has one ("blender", "mcp", "script").
+#[cfg(target_os = "macos")]
+fn listed_apps() -> Vec<Value> {
+    platform::bundles()
+        .into_iter()
+        .map(|(a, path)| {
+            let kind = local::kind_for(&a.id, platform::scriptable_at(&path));
+            json!({ "id": a.id, "name": a.name, "local": kind })
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn listed_apps() -> Vec<Value> {
+    platform::list_apps().into_iter().map(|a| { let kind = local::kind_for(&a.id, false); json!({ "id": a.id, "name": a.name, "local": kind }) }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// `cargo test dump_listed_apps -- --ignored --nocapture`: the app list exactly as the server gets it.
+    #[test]
+    #[ignore]
+    fn dump_listed_apps() {
+        println!("APPS{}", serde_json::to_string(&super::listed_apps()).unwrap());
     }
 }

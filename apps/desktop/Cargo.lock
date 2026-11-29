@@ -1943,6 +1943,7 @@ dependencies = [
  "objc2-user-notifications",
  "open",
  "plist",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

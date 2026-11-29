@@ -7,6 +7,7 @@ mod bridge;
 mod channel;
 mod config;
 mod http;
+mod local;
 mod ops;
 mod platform;
 mod policy;

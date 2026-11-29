@@ -35,25 +35,56 @@ fn scan(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Apps in /Applications and ~/Applications (and one folder down, for example Utilities).
-pub fn list_apps() -> Vec<AppInfo> {
-    let mut bundles = Vec::new();
-    scan(Path::new("/Applications"), 1, &mut bundles);
+/// Apps in /Applications and ~/Applications (and one folder down, for example Utilities), with where they are.
+pub fn bundles() -> Vec<(AppInfo, PathBuf)> {
+    let mut paths = Vec::new();
+    scan(Path::new("/Applications"), 1, &mut paths);
+    scan(Path::new("/System/Applications"), 1, &mut paths);
     if let Some(home) = std::env::var_os("HOME") {
-        scan(&Path::new(&home).join("Applications"), 1, &mut bundles);
+        scan(&Path::new(&home).join("Applications"), 1, &mut paths);
     }
-    let mut apps: Vec<AppInfo> = Vec::new();
-    for bundle in bundles {
+    let mut apps: Vec<(AppInfo, PathBuf)> = Vec::new();
+    for bundle in paths {
         let Ok(info) = plist::Value::from_file(bundle.join("Contents/Info.plist")) else { continue };
         let Some(id) = info.as_dictionary().and_then(|d| d.get("CFBundleIdentifier")).and_then(|v| v.as_string()) else { continue };
         let id = id.to_lowercase();
         let Some(name) = bundle.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
-        if !apps.iter().any(|a| a.id == id) {
-            apps.push(AppInfo { id, name });
+        if !apps.iter().any(|(a, _)| a.id == id) {
+            apps.push((AppInfo { id, name }, bundle));
         }
     }
-    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps.sort_by_key(|(a, _)| a.name.to_lowercase());
     apps
+}
+
+pub fn list_apps() -> Vec<AppInfo> {
+    bundles().into_iter().map(|(a, _)| a).collect()
+}
+
+/// Where an app is installed, by bundle id.
+pub fn app_path(id: &str) -> Option<PathBuf> {
+    let id = id.trim().to_lowercase();
+    bundles().into_iter().find(|(a, _)| a.id == id).map(|(_, p)| p)
+}
+
+/// Whether the app has a scripting dictionary (it can be driven with AppleScript / JavaScript).
+pub fn scriptable_at(bundle: &Path) -> bool {
+    let Ok(info) = plist::Value::from_file(bundle.join("Contents/Info.plist")) else { return false };
+    let Some(d) = info.as_dictionary() else { return false };
+    let yes = |k: &str| d.get(k).is_some_and(|v| v.as_boolean() == Some(true) || v.as_string().is_some_and(|s| s.eq_ignore_ascii_case("yes")));
+    yes("NSAppleScriptEnabled") || d.get("OSAScriptingDefinition").is_some()
+}
+
+/// `Some(scriptable)` when the app is installed, `None` when it isn't.
+pub fn app_scriptable(id: &str) -> Option<bool> {
+    app_path(id).map(|p| scriptable_at(&p))
+}
+
+/// Whether the app is open right now.
+pub fn app_running(id: &str) -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    let ns = NSString::from_str(id);
+    autoreleasepool(|_| NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns).count() > 0)
 }
 
 // ---------------------------------------------------------------- permissions

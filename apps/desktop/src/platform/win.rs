@@ -97,6 +97,17 @@ pub fn list_apps() -> Vec<AppInfo> {
 // ---------------------------------------------------------------- permissions
 
 /// Windows lets any desktop program use UI Automation: there is nothing to ask for.
+/// Local connectors on Windows: apps are known by their Start-menu id; only apps with their own local server
+/// (Blender's add-on, Unity, Figma) connect directly. Script dictionaries are a Mac thing.
+pub fn app_scriptable(id: &str) -> Option<bool> {
+    let id = id.trim().to_lowercase();
+    START_APPS.lock().unwrap().iter().any(|a| a.aumid.to_lowercase() == id).then_some(false)
+}
+
+pub fn app_running(_id: &str) -> bool {
+    false
+}
+
 pub fn screen_state() -> &'static str {
     "granted"
 }
