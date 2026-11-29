@@ -16,7 +16,7 @@ try { // tiny .env loader
 
 const { rt, makeBus } = await import("./runtime.js");
 await import("./store.js");
-await import("./sandbox.js");
+rt.runScript = (await import("./sandbox.js")).runScript;   // Code Mode (server/isolate.js)
 const { api } = await import("./api.js");
 const { tokenOk, bearer } = await import("./brain.js");
 

@@ -184,6 +184,11 @@ export function localSummary(ns) {
   return localEntries().map(e => ({ id: e.ns, name: e.name, on: "this computer", tools: e.tools.map(t => `${e.ns}/${t.name}`) }));
 }
 
+// Each connected app's tools, by namespace (for the typed API in types.js).
+export function localSpaces() {
+  return Object.fromEntries(localEntries().map(e => [e.ns, e.tools]));
+}
+
 // Code Mode namespaces: { blender: { run_python, scene }, keynote: { run, dictionary } }.
 export function localNamespaces(callTool) {
   const out = {};

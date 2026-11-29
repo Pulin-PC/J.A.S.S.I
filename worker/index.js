@@ -9,7 +9,12 @@ import { withRt, makeBus, makeApprovals, freshState, today, hhmm, diaryHeader, d
 import { api } from "../server/api.js";
 import { makeDeviceHub, hashToken } from "../server/device.js";
 import { rawEmail } from "../server/mime.js";
-import { makeRunScript } from "./codemode.js";
+import { runScript } from "../server/sandbox.js";
+import { useEngineVariant } from "../server/isolate.js";
+import { newVariant } from "quickjs-emscripten-core";
+import engineBase from "@jitl/quickjs-wasmfile-release-sync";
+import engineWasm from "../node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm";
+useEngineVariant(newVariant(engineBase, { wasmModule: engineWasm }));   // Code Mode's engine, bundled with the Worker
 import { cookies, setCookie, sign, unsign, randomId, pkce, b64url, googleAuthUrl, googleToken, readIdToken, SCOPES } from "./auth.js";
 
 const enc = new TextEncoder();
@@ -71,7 +76,7 @@ export class JassiHub extends DurableObject {
       brainToken: env.BRAIN_TOKEN || "",
       brainOnline: async () => (await (await dir().fetch("https://dir/brain/status")).json()).on,
       brainAsk: async q => (await dir().fetch("https://dir/brain/ask", { method: "POST", body: JSON.stringify({ ...q, uid: this.me?.sub, role: this.me?.role, name: (this.me?.name || "").split(" ")[0] }) })).json(),
-      runScript: env.LOADER ? makeRunScript(env.LOADER) : null,   // Code Mode: AI scripts run in their own Dynamic Worker
+      runScript,            // Code Mode: AI scripts run in J.A.S.S.I's own isolate (server/isolate.js)
       google: env.GOOGLE_CLIENT_ID ? this.googleApi() : null,
       me: { name: "You", role: "member" },
     };

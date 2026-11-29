@@ -1,56 +1,39 @@
-// Node only: free-form Code Mode scripts (written by an AI client through MCP `run_script`).
-// The script sees only `tools.*`, one namespace per local app (`blender.*`), `done()`, `stop()` and `console.log` -
-// no files, no network, no keys.
-// Prototype sandbox: node:vm with an empty global. node:vm is NOT a security boundary, so this runs only on your own
-// computer, behind the local-only API check in server/index.js. Production plan: an isolated worker / V8 isolate.
-import vm from "node:vm";
+// Code Mode scripts written by an AI (the MCP tool `run_script`), on every host: your computer and the live site.
+// The script runs in J.A.S.S.I's own isolate (server/isolate.js: QuickJS in WebAssembly, no network, files or
+// timers). It sees `tools.<name>(args)` for every J.A.S.S.I tool and one namespace per app connected on the
+// user's computer (`blender.run_python({ code })`), plus `done()`, `stop()` and `console.log`. Every call is a
+// normal call(): the safety guard, approvals and the diary all apply, exactly as if the AI had called the tool.
 import { call, TOOLS } from "./tools.js";
 import { rt } from "./runtime.js";
-import { localNamespaces } from "./local.js";
+import { localNamespaces, localSpaces } from "./local.js";
+import { execute } from "./isolate.js";
+import { declare } from "./types.js";
+
+// The typed API for the AI (see types.js): local apps in full, J.A.S.S.I's own tools as one line each.
+export function codeApi() {
+  const spaces = localSpaces();
+  return declare(spaces) + `\n\n/** Every J.A.S.S.I tool, with the same inputs as its MCP tool: ${TOOLS.map(t => t.name).join(", ")}. */\ndeclare const tools: Record<string, (args?: object) => Promise<Result>>;`;
+}
 
 export async function runScript(code, { origin = "you", via = "code mode" } = {}) {
   const id = "cm_" + Date.now().toString(36);
-  const results = [], log = [], tools = {};
-  for (const t of TOOLS) {
-    tools[t.name] = async (args = {}) => {
-      const r = await call(t.name, args, { origin: rt.originFor?.(origin) || origin, via });
-      results.push(r);
-      rt.bus.emit("codemode", { id, phase: "call", tool: t.name, ok: r.ok, say: r.say, ms: r.ms, index: results.length - 1 });
-      return Object.freeze({ ...r });
-    };
-  }
-  // Apps connected on the user's computer get a namespace each: blender.run_python({ code }), keynote.run({ code }).
-  const spaces = {};
-  for (const [ns, fns] of Object.entries(localNamespaces((name, args) => tools[name] ? tools[name](args) : wrapped(name)(args)))) spaces[ns] = Object.freeze(fns);
-  function wrapped(name) {
-    return async (args = {}) => {
-      const r = await call(name, args, { origin: rt.originFor?.(origin) || origin, via });
-      results.push(r);
-      rt.bus.emit("codemode", { id, phase: "call", tool: name, ok: r.ok, say: r.say, ms: r.ms, index: results.length - 1 });
-      return Object.freeze({ ...r });
-    };
-  }
-  let finalSay = "";
-  const sandbox = {
-    ...spaces,
-    tools: Object.freeze(tools),
-    console: { log: (...a) => log.push(a.map(String).join(" ")) },
-    done: s => { finalSay = s || results.filter(r => r.ok).map(r => r.say).join(" "); return finalSay; },
-    stop: s => { finalSay = (results.filter(r => r.ok).map(r => r.say).join(" ") + " Stopped: " + s).trim(); return finalSay; },
+  const results = [];
+  const who = rt.originFor?.(origin) || origin;
+  const run = async (name, args) => {
+    const r = await call(name, args, { origin: who, via });
+    results.push(r);
+    rt.bus.emit("codemode", { id, phase: "call", tool: name, ok: r.ok, say: r.say, ms: r.ms, index: results.length - 1 });
+    const { results: _inner, ...slim } = r;
+    return slim;
   };
-  rt.bus.emit("codemode", { id, phase: "start", code });
-  const t0 = Date.now();
-  try {
-    const ctx = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
-    const p = vm.runInContext(`(async () => {\n${code}\n})()`, ctx, { timeout: 1000, filename: "codemode.js" });
-    await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("script took too long")), 120000))]);
-  } catch (e) {
-    finalSay = (finalSay || "") + " Script error: " + e.message;
-  }
-  if (!finalSay && results.length) finalSay = results.map(r => r.say).join(" ");
-  const out = { id, ok: results.length > 0 && results.every(r => r.ok), say: finalSay.trim(), calls: results.length, results, log, ms: Date.now() - t0 };
-  rt.bus.emit("codemode", { id, phase: "end", ok: out.ok, say: out.say, ms: out.ms, calls: out.calls });
-  return out;
-}
+  const providers = { tools: Object.fromEntries(TOOLS.map(t => [t.name, a => run(t.name, a)])) };
+  for (const [ns, fns] of Object.entries(localNamespaces(run))) if (ns !== "tools") providers[ns] = fns;
 
-rt.runScript = runScript;
+  rt.bus.emit("codemode", { id, phase: "start", code });
+  const out = await execute(code, providers);
+  let say = out.say || results.filter(r => r.ok).map(r => r.say).join(" ");
+  if (out.error) say = (say + " Script error: " + out.error).trim();
+  const r = { id, ok: !out.error && results.every(x => x.ok), say: say.trim() || "Done.", calls: results.length, result: out.result, results, log: out.logs, ms: out.ms };
+  rt.bus.emit("codemode", { id, phase: "end", ok: r.ok, say: r.say, ms: r.ms, calls: r.calls });
+  return r;
+}

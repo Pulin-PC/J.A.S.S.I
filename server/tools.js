@@ -9,7 +9,8 @@ import { deviceOp, deviceSay, SESSION_MS } from "./device.js";
 import { lockedReason } from "./catalog.js";
 import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
-import { localTool, findLocal, localSummary, localEntries } from "./local.js";
+import { localTool, findLocal, localSummary, localEntries, localSpaces } from "./local.js";
+import { declare } from "./types.js";
 
 const inr = n => "₹" + Number(n).toLocaleString("en-IN");
 const DEP = /\b(the eta|eta|delivery time|when (it|the food|the order) (arrives|comes)|the order|it arrives)\b/i;
@@ -355,11 +356,12 @@ export const TOOLS = [
       const one = all.find(s => s.id === a.app);
       if (one) return { say: `${one.name} has ${one.tools.length} tools.`, tools: one.tools.map(t => ({ tool: `${one.id}/${t.name}`, about: t.description, asks: ASKS[t.kind], input: t.inputSchema })) };
       const mine = localSummary(a.app);
-      if (a.app && !Array.isArray(mine)) return { say: `${mine.name} is connected on this computer.`, ...mine };
+      if (a.app && !Array.isArray(mine)) return { say: `${mine.name} is connected on this computer.`, ...mine, codeModeApi: declare({ [mine.app]: localSpaces()[mine.app] || [] }) };
       const names = [...all.map(s => s.name), ...localEntries().map(e => e.name + " (on this computer)")];
       return { say: names.length ? `Connected: ${names.join(", ")}.` : "No extra apps are connected yet. The user can add them in Settings, under Apps.",
         apps: all.map(s => ({ id: s.id, name: s.name, tools: s.tools.map(t => `${s.id}/${t.name}`) })), local: mine,
-        ...(mine.length ? { howLocal: "Apps on this computer are worked directly and fast. Call connections with app=<id> once for its tools (and dictionary), then use them, or run_script with namespaces like blender.run_python({ code })." } : {}) };
+        ...(mine.length ? { howLocal: "Apps on this computer are worked directly and fast. Call connections with app=<id> once for its tools (and dictionary), then do the job in one run_script using the typed API below.",
+          codeModeApi: declare(localSpaces()) } : {}) };
     },
   },
   {

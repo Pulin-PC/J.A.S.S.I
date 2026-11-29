@@ -18,7 +18,7 @@ const base = {
   diary() {},        // write one diary entry
   readDiary() { return []; },  // [{file, text}] for recent days
   diaryToday() { return []; },
-  runScript: null,   // free-form Code Mode (Node only)
+  runScript: null,   // free-form Code Mode (server/sandbox.js), set by each host
   google: null,      // real Google Calendar / Gmail (Cloudflare, when connected)
   deviceHub: null,   // makeDeviceHub(): the line to the native apps for screen control (server/device.js)
   me: { name: "You", role: "owner" },
