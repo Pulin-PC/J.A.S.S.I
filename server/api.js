@@ -6,7 +6,7 @@ import { buildScript, runPlan } from "./codemode.js";
 import { ask, answer, brainInfo, tokenOk, bearer } from "./brain.js";
 import { mcpRespond } from "./mcp.js";
 import { LIMITS } from "./guard.js";
-import { pairDevice, unpairDevice, deviceFor, listDevices, nextOp, deviceResult } from "./device.js";
+import { pairDevice, unpairDevice, deviceFor, listDevices, nextOp, deviceResult, scans, scanKey, saveScan, allScanned } from "./device.js";
 import { classifyAll } from "./catalog.js";
 import { connectStart, connectFinish, disconnect, connectionsView } from "./mcpclient.js";
 import { connectLocal, disconnectLocal, localView } from "./local.js";
@@ -30,7 +30,7 @@ export async function snapshot() {
     brain: await brainInfo(),
     tools: TOOLS.map(t => ({ name: t.name, kind: t.kind, app: t.app })),
     diaryDir: rt.diaryLabel, host: rt.host,
-    devices: listDevices(), scan: rt.state.scan || null, connections: connectionsView(), local: localView(), codeMode: !!rt.runScript,
+    devices: listDevices(), scans: scans(), scan: Object.values(scans()).sort((a, b) => b.at - a.at)[0] || null, connections: connectionsView(), local: localView(), codeMode: !!rt.runScript,
   };
 }
 
@@ -78,7 +78,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
       if (b.onboarded !== undefined) rt.state.onboarded = !!b.onboarded;
       // Apps J.A.S.S.I may work on screen: only ones found on your device, never locked ones.
       if (b.screenApps && typeof b.screenApps === "object") {
-        const ok = new Map((rt.state.scan?.apps || []).filter(a => a.tier === "screen").map(a => [a.id, a]));
+        const ok = new Map(allScanned().filter(a => a.tier === "screen").map(a => [a.id, a]));
         st.screenApps ||= {};
         for (const [k, v] of Object.entries(b.screenApps)) if (ok.has(k)) { if (v) delete st.screenApps[k]; else st.screenApps[k] = false; }
       }
@@ -87,7 +87,7 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
     }
     // Start over with fresh demo data (keeps your apps and money rules).
     case "POST /api/reset": {
-      const keep = { settings: rt.state.settings, onboarded: rt.state.onboarded, devices: rt.state.devices, scan: rt.state.scan, mcp: rt.state.mcp, mcpAuth: rt.state.mcpAuth, local: rt.state.local };
+      const keep = { settings: rt.state.settings, onboarded: rt.state.onboarded, devices: rt.state.devices, scans: scans(), mcp: rt.state.mcp, mcpAuth: rt.state.mcpAuth, local: rt.state.local };
       for (const k of Object.keys(rt.state)) delete rt.state[k];
       Object.assign(rt.state, freshState(), keep);
       rt.save();
@@ -97,13 +97,17 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
     case "POST /api/device/pair": return J(200, await pairDevice(b));
     case "POST /api/device/unpair": return J(200, { ok: unpairDevice(String(b.deviceId || "")) });
     case "POST /api/device/apps": {
-      const apps = classifyAll(b.apps, String(b.platform || ""));
-      rt.state.scan = { at: Date.now(), platform: String(b.platform || "").slice(0, 12), partial: !!b.partial, apps };
-      const st = rt.state.settings;
-      for (const id of Object.keys(st.screenApps || {})) if (!apps.some(a => a.id === id && a.tier === "screen")) delete st.screenApps[id];   // gone or re-classified
-      for (const id of Object.keys(rt.state.local || {})) if (!apps.some(a => a.id === id && a.tier === "local")) delete rt.state.local[id];
+      // Each device keeps its own list: scanning a phone never touches the Mac's apps or connections.
+      const platform = String(b.platform || "").slice(0, 12);
+      const apps = classifyAll(b.apps, platform);
+      const key = scanKey(String(b.deviceId || ""), platform);
+      const scan = saveScan(key, { at: Date.now(), platform, partial: !!b.partial, apps });
+      if (!key.startsWith("p:")) delete scans()["p:" + platform];   // an older list without a device id is replaced by this one
+      const st = rt.state.settings, every = allScanned();
+      for (const id of Object.keys(st.screenApps || {})) if (!every.some(a => a.id === id && a.tier === "screen")) delete st.screenApps[id];   // gone or re-classified
+      for (const e of Object.values(rt.state.local || {})) if ((e.device || key) === key && !apps.some(a => a.id === e.id && a.tier === "local")) delete rt.state.local[e.id];
       rt.save();
-      return J(200, { ok: true, scan: rt.state.scan });
+      return J(200, { ok: true, scan });
     }
     // ---- official MCP connections (Notion, Linear, Zomato…): connect with your own login, or paste any MCP server's link
     case "POST /api/mcp/connect":

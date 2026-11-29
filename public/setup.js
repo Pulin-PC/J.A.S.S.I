@@ -106,15 +106,21 @@ export async function scanDevice() {
   if (!native) return null;
   const r = await native.listApps().catch(() => null);
   if (!r?.ok) return null;
-  const d = await post("/api/device/apps", { platform: native.platform, partial: !!r.partial, apps: (r.apps || []).map(a => ({ id: a.id, name: a.name, local: a.local || "" })) });
+  const d = await post("/api/device/apps", { deviceId: myDeviceId(), platform: native.platform, partial: !!r.partial, apps: (r.apps || []).map(a => ({ id: a.id, name: a.name, local: a.local || "" })) });
   await ctx.refresh();
   native.setPolicy({ blockedApps: (d.scan?.apps || []).filter(a => a.tier === "locked").map(a => a.id) });   // the device refuses these too
   return d.scan;
 }
 const connecting = new Set();   // local apps being connected right now
+// This device's own app list (each device keeps its own on the server).
+const myDeviceId = () => LS.get("jassi.device." + (ctx.getS()?.me?.email || "local")) || "";
+function myScan(S) {
+  const all = S.scans || {}, id = myDeviceId();
+  return all[id] || all["p:" + native.platform] || Object.values(all).filter(s => s.platform === native.platform).sort((a, b) => b.at - a.at)[0] || null;
+}
 export function deviceApps(el) {
   if (!native) { el.innerHTML = ""; return; }
-  const S = ctx.getS(), scan = S.scan, where = PLATFORM_NAME[native.platform] || "device";
+  const S = ctx.getS(), scan = myScan(S), where = PLATFORM_NAME[native.platform] || "device";
   if (!scan) { el.innerHTML = `<h4 class="tiles-h">On this ${where}</h4><p class="ob-foot" id="dev-scan-msg">Looking at the apps on this ${where}…</p>`; scanDevice().then(sc => sc ? deviceApps(el) : ($("#dev-scan-msg").textContent = `I couldn't read the app list on this ${where}.`)); return; }
   const on = S.settings.screenApps || {}, builtIn = Object.fromEntries(S.apps.map(a => [a.id, a.name]));
   const rows = scan.apps.filter(a => a.tier !== "skip"), hidden = scan.apps.length - rows.length;

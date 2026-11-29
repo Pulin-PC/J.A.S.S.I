@@ -8,7 +8,7 @@
 // diary, and a Code Mode script calls it as `blender.run_python({ code })`. The desktop app has its own fences too:
 // code that reaches outside the app (files, shell, network, settings) is refused on the device.
 import { rt } from "./runtime.js";
-import { deviceOp, deviceSay } from "./device.js";
+import { deviceOp, deviceSay, findScanned, targetFor } from "./device.js";
 import { toolKind } from "./mcpclient.js";
 import { lockedReason } from "./catalog.js";
 
@@ -61,7 +61,6 @@ const ERR = (e, name) => ({
 
 // ---------------------------------------------------------------- state
 const store = () => (rt.state.local ||= {});
-const scanApp = id => (rt.state.scan?.apps || []).find(a => a.id === id);
 export const localEntries = () => Object.values(store()).filter(e => e.on);
 export const localByNs = ns => localEntries().find(e => e.ns === ns) || null;
 
@@ -74,18 +73,20 @@ function nsFor(name, id) {
 }
 
 export function localView() {
-  return Object.fromEntries(Object.values(store()).map(e => [e.id, { on: e.on, name: e.name, kind: e.kind, ns: e.ns, version: e.info?.version || "", error: e.error || "", at: e.at, tools: (e.tools || []).length }]));
+  return Object.fromEntries(Object.values(store()).map(e => [e.id, { on: e.on, device: e.device || "", name: e.name, kind: e.kind, ns: e.ns, version: e.info?.version || "", error: e.error || "", at: e.at, tools: (e.tools || []).length }]));
 }
 
 // ---------------------------------------------------------------- connect / disconnect (the Settings switch)
 export async function connectLocal(id) {
-  const app = scanApp(String(id || ""));
+  const hit = findScanned(String(id || ""));
+  const app = hit?.app;
   if (!app || app.tier !== "local") return { ok: false, say: "That app can't be connected directly." };
   if (lockedReason(app)) return { ok: false, say: ERR("blocked_app") };
   const prev = store()[app.id];
-  const e = { id: app.id, name: app.name, kind: app.local, ns: prev?.ns || nsFor(app.name, app.id), on: true, at: Date.now(), info: null, dictionary: "", tools: [], error: "" };
+  const e = { id: app.id, name: app.name, kind: app.local, ns: prev?.ns || nsFor(app.name, app.id), on: true, at: Date.now(), info: null, dictionary: "", tools: [], error: "",
+    device: hit.key, platform: hit.scan.platform };   // the device that has it: calls go there and nowhere else
   store()[app.id] = e;
-  const r = await deviceOp("local_connect", { app: app.id }, CONNECT_MS, { platform: rt.state.scan?.platform });
+  const r = await deviceOp("local_connect", { app: app.id }, CONNECT_MS, targetFor(e.device));
   if (!r.ok) {
     e.error = ERR(r.error, app.name);
     rt.save();
@@ -132,7 +133,7 @@ function kindOf(e, tool, a) {
 }
 
 async function onComputer(e, args) {
-  const r = await deviceOp("local_call", { app: e.id, ...args }, CALL_MS, { platform: rt.state.scan?.platform });
+  const r = await deviceOp("local_call", { app: e.id, ...args }, CALL_MS, e.device ? targetFor(e.device) : { platform: e.platform || "macos" });
   if (!r.ok) throw friendly(ERR(r.error, e.name));
   return r.data || {};
 }

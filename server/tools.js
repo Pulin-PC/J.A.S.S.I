@@ -5,7 +5,7 @@ import { decide, looksLikeInjection } from "./guard.js";
 import { rt, hhmm } from "./runtime.js";
 import { businessMetrics } from "./metrics.js";
 import { SITES, APP_ALIAS } from "../public/reflex.js";
-import { deviceOp, deviceSay, SESSION_MS } from "./device.js";
+import { deviceOp, deviceSay, SESSION_MS, allScanned } from "./device.js";
 import { lockedReason } from "./catalog.js";
 import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
@@ -53,7 +53,7 @@ const SEARCH = {
 
 // ---- screen control (the native apps): which app is in front, and may J.A.S.S.I work in it?
 const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
-const scanned = () => rt.state.scan?.apps || [];
+const scanned = () => allScanned();
 // On by default, like a person at the keyboard; the Settings switch turns an app off. Locked apps are blocked elsewhere.
 const screenOn = id => rt.state.settings?.screenApps?.[id] !== false && scanned().find(a => a.id === id)?.tier !== "avoid";
 function findScreenApp(q) {

@@ -46,11 +46,12 @@ export function listDevices() {
   const seen = rt.deviceHub?.seen || new Map();
   return Object.values(rt.state.devices || {}).map(d => ({ id: d.id, platform: d.platform, name: d.name, online: Date.now() - (seen.get(d.id) || 0) < ONLINE_MS }));
 }
-function onlineDevice(platform = "") {
+function onlineDevice(platform = "", device = "") {
   const hub = rt.deviceHub;
   let best = null;
   for (const d of Object.values(rt.state.devices || {})) {
-    if (platform && d.platform !== platform) continue;   // a local app lives on one kind of device
+    if (device && d.id !== device) continue;             // a local app lives on one device
+    if (platform && d.platform !== platform) continue;
     const at = hub.seen.get(d.id) || 0;
     if (Date.now() - at < ONLINE_MS && (!best || at > best.at)) best = { id: d.id, at };
   }
@@ -86,9 +87,9 @@ export function deviceResult(device, { id, ok, data, error } = {}) {
 }
 
 // ---------------------------------------------------------------- the brain's side
-export function deviceOp(op, args = {}, timeoutMs = 20000, { platform = "" } = {}) {
+export function deviceOp(op, args = {}, timeoutMs = 20000, { platform = "", device = "" } = {}) {
   const hub = rt.deviceHub;
-  const dev = onlineDevice(platform);
+  const dev = onlineDevice(platform, device);
   if (!dev) return Promise.resolve({ ok: false, error: "offline" });
   const id = "op_" + rand(9);
   return new Promise(resolve => {
@@ -98,6 +99,38 @@ export function deviceOp(op, args = {}, timeoutMs = 20000, { platform = "" } = {
     for (const w of [...hub.wakers]) w();
   });
 }
+
+// ---------------------------------------------------------------- the apps on each device
+// One list per device (a Mac and a phone each keep their own), keyed by device id, or "p:<platform>" when the
+// page doesn't know its device id. The old single `scan` is moved in the first time it's seen.
+export function scans() {
+  const st = rt.state;
+  st.scans ||= {};
+  if (st.scan?.apps) { st.scans["p:" + (st.scan.platform || "unknown")] ||= st.scan; delete st.scan; }
+  for (const k of Object.keys(st.scans)) if (!k.startsWith("p:") && !st.devices?.[k]) delete st.scans[k];   // unpaired
+  return st.scans;
+}
+export function scanKey(deviceId, platform) {
+  return deviceId && rt.state.devices?.[deviceId] ? deviceId : "p:" + (PLATFORMS.includes(platform) ? platform : "unknown");
+}
+export function saveScan(key, scan) { scans()[key] = { ...scan, key }; return scans()[key]; }
+// Every app on every device, newest scan first (the same app on two devices counts once).
+export function allScanned() {
+  const seen = new Set(), out = [];
+  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0)))
+    for (const a of sc.apps || []) if (!seen.has(a.id)) { seen.add(a.id); out.push(a); }
+  return out;
+}
+// The device that has this app, with its scan: the newest one that does.
+export function findScanned(id) {
+  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0))) {
+    const app = (sc.apps || []).find(a => a.id === id);
+    if (app) return { app, scan: sc, key: sc.key };
+  }
+  return null;
+}
+// Where to send an op for a scan key: that exact device, or any device of that platform.
+export const targetFor = key => (String(key || "").startsWith("p:") ? { platform: key.slice(2) } : { device: key });
 
 // Plain words for every way a screen step can fail.
 export const DEVICE_SAY = {
