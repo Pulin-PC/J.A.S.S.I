@@ -61,7 +61,7 @@ function speak(text) {
 
 // ================================================================ UI state
 const MODES = ["idle", "listening", "thinking", "speaking"];
-const MODE_TXT = { idle: "Ready", listening: "Listening", thinking: "Working", speaking: "Talking" };
+const MODE_TXT = { idle: "Ready · tap to talk", listening: "Listening", thinking: "Working", speaking: "Talking" };
 function setMode(m) {
   for (const x of MODES) document.body.classList.toggle(x, x === m);
   $("#state").textContent = MODE_TXT[m];
@@ -298,6 +298,12 @@ document.addEventListener("click", e => {
   openLink(a.href, null, true);
 });
 
+// ================================================================ plain words for the guard's labels
+const LEVEL_SAY = { auto: "done on its own", confirm: "you said yes", fingerprint: "your fingerprint", block: "blocked" };
+const LEVEL_TIP = { auto: "Safe enough to do without asking you", confirm: "You approved this", fingerprint: "You approved this with your fingerprint", block: "The safety guard stopped this" };
+const WHO_SAY = { you: "asked by you", voice: "by voice", tap: "by tap", brain: "AI brain", content: "after reading a message", mcp: "another AI app" };
+const DECISION_SAY = { auto: "done on its own", approved: "you said yes", "approved with fingerprint": "your fingerprint", declined: "you said no", blocked: "blocked by the guard" };
+
 // ================================================================ action feed (fed by the live event stream too)
 const cards = new Map();
 function actCard(a) {
@@ -318,8 +324,8 @@ function bindCard(li, r) {
   li.querySelector(".ms").textContent = r.ms != null ? r.ms + " ms" : "";
   li.querySelector(".say").textContent = r.say || "";
   const tags = li.querySelector(".tags");
-  const lvl = r.level === "need" ? "" : r.declined ? `<span class="tag block">you said no</span>` : r.level ? `<span class="tag ${r.level}">${{ auto: "auto", confirm: "you said yes", fingerprint: "fingerprint", block: "blocked" }[r.level] || r.level}</span>` : "";
-  tags.insertAdjacentHTML("beforeend", lvl + (r.via && r.via !== "voice" ? `<span class="tag via">${esc(r.via)}</span>` : "") + (r.reason && r.level !== "auto" ? `<span class="tag">${esc(r.reason)}</span>` : ""));
+  const lvl = r.level === "need" ? "" : r.declined ? `<span class="tag block">you said no</span>` : r.level ? `<span class="tag ${r.level}" title="${esc(LEVEL_TIP[r.level] || "")}">${esc(LEVEL_SAY[r.level] || r.level)}</span>` : "";
+  tags.insertAdjacentHTML("beforeend", lvl + (r.via && r.via !== "voice" ? `<span class="tag via">${esc(WHO_SAY[r.via] || r.via)}</span>` : "") + (r.reason && r.level !== "auto" ? `<span class="tag">${esc(r.reason)}</span>` : ""));
   if (r.ok && r.open) li.insertAdjacentHTML("beforeend", `<a class="open" href="${esc(r.open)}" target="_blank" rel="noopener">${esc(openLabel(r))} ↗</a>`);
   if (r.ok && r.reminders) li.insertAdjacentHTML("beforeend", r.reminders.map(x => `<a class="open" href="${esc(x.open)}" target="_blank" rel="noopener">${esc(x.customer)} ↗</a>`).join(""));
   if (r.ok && r.ics) li.insertAdjacentHTML("beforeend", `<a class="open" href="${esc(r.ics)}">Add to my calendar ↓</a>`);
@@ -483,8 +489,24 @@ function runText(text, likeVoice = $("#sim").checked) {
   next();
 }
 $("#cmd").onsubmit = e => { e.preventDefault(); const v = $("#cmd-in").value; $("#cmd-in").value = ""; runText(v); };
+// Examples in the empty command box, so it's clear what J.A.S.S.I can do.
+const EXAMPLES = ["Set a timer for 10 minutes", "Read my emails", "Remind me to call Riya at 6 pm", "Open YouTube and search lo-fi music", "Directions to the nearest metro", "Order my usual"];
+let exI = -1;
+setInterval(() => {
+  const i = $("#cmd-in");
+  if (document.activeElement === i || i.value) return;
+  i.placeholder = `Try: “${EXAMPLES[exI = (exI + 1) % EXAMPLES.length]}”`;
+}, 4000);
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+// The browser's error codes, in plain words.
+const MIC_ERR = {
+  "not-allowed": ["Microphone is blocked", "Allow the microphone for this site (the icon by the address bar), then try again. Or type instead."],
+  "service-not-allowed": ["Microphone is blocked", "This browser won't let the site listen. Try Chrome, or type instead."],
+  "audio-capture": ["No microphone found", "Plug in or turn on a microphone, then try again."],
+  "network": ["Voice needs the internet", "Check your connection and try again, or type instead."],
+  "language-not-supported": ["Can't listen in this language", "Please type instead."],
+};
 let rec = null, silence = null, micStream = null, analyser = null;
 // Inside a native app the device's own speech engine listens and sends the words over the bridge.
 let nativeU = null;
@@ -530,7 +552,10 @@ async function startListening() {
     clearTimeout(silence);
     silence = setTimeout(() => { u.onText(text, true); stopListening(); }, 900);
   };
-  rec.onerror = e => { if (e.error !== "no-speech" && e.error !== "aborted") toast("Mic problem", e.error); stopListening(); };
+  rec.onerror = e => {
+    if (e.error !== "no-speech" && e.error !== "aborted") toast(...(MIC_ERR[e.error] || ["Mic problem", "Something stopped the microphone. Please try again, or type instead."]));
+    stopListening();
+  };
   rec.onend = () => { if (rec) { if (u.text && !u.ended) u.onText(u.text, true); stopListening(); } };
   try { rec.start(); } catch {}
   setMode("listening");
@@ -543,7 +568,10 @@ function stopListening() {
   try { r?.stop(); } catch {}
   if (document.body.classList.contains("listening")) setMode("idle");
   document.documentElement.style.setProperty("--lvl", 0);
+  // Nothing was heard: put the "how to talk" hint back instead of leaving "Listening…" on screen.
+  if ($("#heard .hint")?.textContent === "Listening…") $("#heard").innerHTML = HINT;
 }
+const HINT = `<span class="hint">Tap the core or press <kbd>Space</kbd> and talk. Or type below.</span>`;
 async function meter() {
   try {
     AC = AC || new (window.AudioContext || window.webkitAudioContext)();
@@ -705,9 +733,10 @@ function renderUpcoming() {
 }
 const countdown = t => { const s = Math.max(0, Math.round((t - Date.now()) / 1000)); return s >= 3600 ? hhmm(t) : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 function renderDiary() {
-  $("#diary-path").textContent = S.diaryDir;
+  // In the cloud the diary is private to you and downloads as one file; locally it's a folder on this computer.
+  $("#diary-path").innerHTML = S.host === "node" ? esc("Saved " + S.diaryDir) : `🔒 Only you can see this · <a href="/api/diary.md" download>Download it</a>`;
   setCount("#count-diary", S.diary.length);
-  $("#diary").innerHTML = S.diary.length ? S.diary.map(d => `<li><span class="t">${esc(d.time)}</span><span>${esc(d.title)}<div class="d">${esc(d.decision)} · ${esc(d.origin)}</div></span></li>`).join("") : `<li class="empty">Every action I take is written here.</li>`;
+  $("#diary").innerHTML = S.diary.length ? S.diary.map(d => `<li><span class="t">${esc(d.time)}</span><span>${esc(d.title)}<div class="d">${esc(DECISION_SAY[d.decision] || d.decision)} · ${esc(WHO_SAY[d.origin] || d.origin)}</div></span></li>`).join("") : `<li class="empty">Every action I take is written here, so you can always check what I did.</li>`;
 }
 function updateStats() {
   $("#st-early").textContent = stats.early;
@@ -725,7 +754,8 @@ async function refresh() {
   renderMoney(); renderUpcoming(); renderDiary(); updateStats(); renderApps(); renderMe();
   const b = $("#pill-brain");
   b.classList.toggle("on", S.brain.on); b.classList.toggle("warn", !S.brain.on);
-  b.lastChild.textContent = S.brain.on ? "Brain: Claude Code" : "Brain: offline";
+  b.lastChild.textContent = S.brain.on ? "AI brain on" : "AI brain offline";
+  b.title = S.brain.on ? "Open questions and new tasks go to the AI brain (Claude Code)." : "The AI brain is offline. Quick commands still work; open questions will wait.";
   return S;
 }
 
@@ -745,7 +775,8 @@ setInterval(() => {
 // ================================================================ live events from the server
 function connect() {
   const es = new EventSource("/api/events");
-  es.addEventListener("hello", () => $("#pill-live").classList.add("on"));
+  const live = on => { const p = $("#pill-live"); p.classList.toggle("on", on); p.classList.toggle("warn", !on); p.lastChild.textContent = on ? "Connected" : "Reconnecting…"; };
+  es.addEventListener("hello", () => live(true));
   es.addEventListener("action", e => onAction(JSON.parse(e.data)));
   es.addEventListener("approval", e => showOk(JSON.parse(e.data)));
   es.addEventListener("approval_done", e => { const d = JSON.parse(e.data); if (pendingOk?.id === d.id) hideOk(); });
@@ -754,7 +785,7 @@ function connect() {
   es.addEventListener("calendar", () => refresh());
   es.addEventListener("thinking", () => setMode("thinking"));
   es.addEventListener("brain", () => refresh());
-  es.onerror = () => $("#pill-live").classList.remove("on");
+  es.onerror = () => live(false);
 }
 
 // ================================================================ decorations
