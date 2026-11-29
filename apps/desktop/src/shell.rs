@@ -29,6 +29,8 @@ const BRIDGE_COMMANDS: &[&str] = &[
     "allow-jn-speak-stop",
     "allow-jn-notify",
     "allow-jn-stop",
+    "allow-jn-update-check",
+    "allow-jn-update-install",
     "allow-jn-bubble",
 ];
 

@@ -58,6 +58,14 @@ pub fn run(app: &AppHandle, op: &str, args: &Value) -> Result<Value, String> {
     if op == "list_apps" {
         return Ok(json!({ "ok": true, "apps": listed_apps(), "partial": false }));
     }
+    // The server heard about a new release: check GitHub now and tell the user (update.rs). Answers at once.
+    if op == "update_check" {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::update::check(&app, true).await;
+        });
+        return Ok(json!({ "checking": true, "current": crate::config::VERSION }));
+    }
     // Local connectors talk to an app's own door (local.rs): no screen, no banner, no Accessibility needed,
     // and moving the mouse doesn't stop them. Still only while paired, and never for locked apps.
     if matches!(op, "local_connect" | "local_call") {

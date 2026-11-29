@@ -17,6 +17,7 @@ url = "2"
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-deep-link = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }   # OS TLS, like ureq above
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }

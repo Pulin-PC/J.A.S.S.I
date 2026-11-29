@@ -35,6 +35,8 @@
     speakStop: function () { return call("jn_speak_stop"); },
     notify: function (o) { o = obj(o); return call("jn_notify", { title: str(o.title), body: str(o.body) }); },
     stop: function () { return call("jn_stop"); },
+    updateCheck: function () { return call("jn_update_check"); },
+    updateInstall: function () { return call("jn_update_install"); },
     bubble: function (o) { o = obj(o); var a = {}; if (typeof o.visible === "boolean") a.visible = o.visible; if (typeof o.state === "string") a.state = o.state; if (typeof o.text === "string") { a.text = o.text; a.who = o.who === "jassi" ? "jassi" : "you"; } return call("jn_bubble", a); }
   });
 

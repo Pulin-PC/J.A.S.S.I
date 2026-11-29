@@ -21,6 +21,8 @@ const COMMANDS: &[&str] = &[
     "jn_speak_stop",
     "jn_notify",
     "jn_stop",
+    "jn_update_check",
+    "jn_update_install",
     "jn_bubble",
     "bubble_tap",
     "bubble_grab",

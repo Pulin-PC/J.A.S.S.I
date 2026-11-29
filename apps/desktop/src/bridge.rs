@@ -7,7 +7,7 @@ use crate::store::{self, Pairing};
 use crate::{config, ops, platform, policy};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, State, Webview};
+use tauri::{AppHandle, Manager, State, Webview};
 
 pub fn ok() -> Value {
     json!({ "ok": true })
@@ -281,4 +281,22 @@ pub fn jn_speak_stop(app: AppHandle, webview: Webview, shell: State<Shell>) -> V
         return fail("not_allowed");
     }
     result(platform::speak_stop(&app))
+}
+
+/// Is there a newer J.A.S.S.I on GitHub? (The app also checks by itself; see update.rs.)
+#[tauri::command]
+pub async fn jn_update_check(app: AppHandle, webview: Webview) -> Value {
+    if !app.state::<Shell>().allows(&webview) {
+        return fail("not_allowed");
+    }
+    crate::update::check(&app, false).await
+}
+
+/// Install the newer version the user just tapped Update for: signature-checked, then the app restarts.
+#[tauri::command]
+pub async fn jn_update_install(app: AppHandle, webview: Webview) -> Value {
+    if !app.state::<Shell>().allows(&webview) {
+        return fail("not_allowed");
+    }
+    crate::update::install(&app).await
 }

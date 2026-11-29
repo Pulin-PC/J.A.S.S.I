@@ -13,6 +13,7 @@ mod platform;
 mod policy;
 mod shell;
 mod store;
+mod update;
 
 use tauri::{Manager, WindowEvent};
 
@@ -24,6 +25,8 @@ fn main() {
         // A second launch (for example Windows opening a jassi:// link) hands over to the running app.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| shell::bring_to_front(app)))
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Updates::default())
         .manage(shell::Shell::new(config::jassi_url()))
         .invoke_handler(tauri::generate_handler![
             bridge::shell_connect,
@@ -44,13 +47,18 @@ fn main() {
             bridge::jn_speak_stop,
             bridge::jn_notify,
             bridge::jn_stop,
+            bridge::jn_update_check,
+            bridge::jn_update_install,
             bubble::jn_bubble,
             bubble::bubble_tap,
             bubble::bubble_grab,
             bubble::bubble_move,
             bubble::bubble_dismiss,
         ])
-        .setup(|app| shell::setup(app))
+        .setup(|app| {
+            update::start(app.handle());
+            shell::setup(app)
+        })
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
