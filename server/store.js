@@ -80,4 +80,5 @@ Object.assign(rt, { demo, state, save, spentToday, addSpent, approvals, bus: _bu
   // Where the diary is, said plainly: next to the code when run from source, else the full folder (inside the
   // installed app it lives in the app's data folder, which a relative path only makes confusing).
   diaryLabel: "on this device · " + (DIARY_DIR.startsWith(ROOT + path.sep) ? path.relative(ROOT, DIARY_DIR) : DIARY_DIR.replace(process.env.HOME || process.env.USERPROFILE || "\0", "~")), host: "node",
-  me: { name: demo.user.name, role: "owner", local: true } });
+  // Who this is: filled in from the J.A.S.S.I account signed in on this computer (server/index.js). Never the demo name.
+  me: { name: "", email: "", picture: "", role: "owner", local: true } });

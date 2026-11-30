@@ -25,7 +25,7 @@ export async function snapshot() {
   return {
     me: rt.me, settings: state.settings, onboarded: !!state.onboarded,
     google: rt.google ? { available: true, calendar: rt.google.has("calendar"), gmail: rt.google.has("gmail"), gmailWrite: !!rt.google.canWrite?.(), email: rt.google.email || "" } : { available: false },
-    user: demo.user, apps: demo.apps,
+    user: { ...demo.user, name: rt.me?.name || "" }, apps: demo.apps,   // the brief greets whoever is signed in, not the demo name
     contacts: demo.contacts.map(c => ({ name: c.name, aliases: c.aliases })),
     blocked: demo.blocked_apps, limits: LIMITS, spentToday: rt.spentToday(),
     events: (tidy(), state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when)),
@@ -101,6 +101,7 @@ async function route(method, path, bodyText, headers = {}, query = null) {
       if (b.dailyCap !== undefined) st.dailyCap = Math.max(500, Math.min(50000, Math.round(+b.dailyCap || 0)));
       if (b.onboarded !== undefined) rt.state.onboarded = !!b.onboarded;
       if (b.keepLog !== undefined) st.keepLog = !!b.keepLog;
+      if (b.shareLog !== undefined) st.shareLog = !!b.shareLog;   // a copy to J.A.S.S.I's cloud to improve it (server/logsync.js)
       // Apps J.A.S.S.I may work on screen: only ones found on your device, never locked ones.
       if (b.screenApps && typeof b.screenApps === "object") {
         const ok = new Map(allScanned().filter(a => a.tier === "screen").map(a => [a.id, a]));

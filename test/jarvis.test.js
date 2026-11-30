@@ -360,8 +360,9 @@ test("the brain's tools reach no device when no question is open, and other AI a
   } finally { p.stop(); rt.brainToken = ""; rt.brainCtx = null; }
 });
 
-test("WhatsApp call on a Mac: a call already open, or one that never starts, is said plainly", async () => {
-  for (const [reply, words] of [[{ ok: false, error: "busy" }, /already open.*didn't call anyone/], [{ ok: true, data: { chat: "Aditi Sinha", calling: false, options: [] } }, /didn't start the voice call to Aditi Sinha\. Nobody was called/]]) {
+test("WhatsApp call on a Mac: a call already open is said plainly; a call it couldn't see start is never called 'nobody was called'", async () => {
+  // The button was pressed but no call window was seen: the call may well be ringing, so J.A.S.S.I asks you to check.
+  for (const [reply, words] of [[{ ok: false, error: "busy" }, /already open.*didn't call anyone/], [{ ok: true, data: { chat: "Aditi Sinha", calling: false, options: [] } }, /tapped the voice call button for Aditi Sinha.*couldn't see the call start\. Please check/]]) {
     fresh();
     const mac = await device("macos", [{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }], () => reply);
     const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
