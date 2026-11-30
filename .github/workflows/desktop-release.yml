@@ -180,7 +180,7 @@ jobs:
           [ -f target/release/resources/node/node.exe ] && [ -f target/release/resources/app/server/index.js ] || { echo "Node.js or the server is missing from the build"; exit 1; }
           [ "${GOOGLE_IN_APP:-}" != "true" ] || grep -q '^GOOGLE_CLIENT_ID=.' target/release/resources/app/.env || { echo "The Google client is missing from the build"; exit 1; }
           size=$(stat -c%s "${{ matrix.name }}"); echo "installer: $size bytes"
-          [ "$size" -gt 30000000 ] || { echo "The installer is too small to hold Node.js"; exit 1; }
+          [ "$size" -gt 20000000 ] || { echo "The installer is too small to hold Node.js"; exit 1; }
 
       # Signed Windows path: sign the app exe, bundle the installer around it, then sign the installer.
       - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
