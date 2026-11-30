@@ -225,7 +225,10 @@ class Utterance {
 let cur = null;
 // "Message Aditi" with no words: J.A.S.S.I asks what to say, and your next sentence (within 20 s) is the message.
 let askText = null;
-const wantsText = text => !!askText && Date.now() - askText.at < 20000 && !pendingOk && !(text && isCommand(text));
+const wantsText = text => !!askText && Date.now() - askText.at < 20000 && !pendingOk && !(text && isCommand(text)) && !ownVoice(text);
+// The mic catching the end of J.A.S.S.I's own words ("…to Aditi Sinha?") must never become the message or an answer.
+const bareText = x => String(x || "").toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").replace(/\s+/g, " ").trim();
+const ownVoice = text => { const t = bareText(text); return !!t && !!lastSaid && performance.now() - lastSaid.at < 30000 && bareText(lastSaid.text).includes(t); };
 // …unless the answer is plainly a new command for J.A.S.S.I ("send Riya a message", "open YouTube"): that cancels the question.
 const COMMAND = /^(?:(?:hey |ok |okay )?jassi[\s,]+)?(?:send|message|whatsapp|open|launch|play)\b/i;
 const isCommand = text => COMMAND.test(text.trim()) && parser.parse(text).some(s => s.kind !== "unknown");
@@ -906,8 +909,12 @@ setInterval(() => {
 }, 1000);
 
 // ================================================================ live events from the server
+let es = null;
+// The stream says which device and page is watching. When this app pairs again (new device id), open it anew so
+// the cards meant for this device keep arriving here.
+function reconnect() { try { es?.close(); } catch {} connect(); }
 function connect() {
-  const es = new EventSource(eventsUrl());   // only this device's cards and actions
+  es = new EventSource(eventsUrl());   // only this device's cards and actions
   const live = on => { const p = $("#pill-live"); p.classList.toggle("on", on); p.classList.toggle("warn", !on); p.lastChild.textContent = on ? "Connected" : "Reconnecting…"; };
   es.addEventListener("hello", () => live(true));
   es.addEventListener("action", e => onAction(JSON.parse(e.data)));
@@ -1019,7 +1026,7 @@ async function ensurePaired() {
   const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device", replaces: have || "" });
   if (!r.token) return;
   const ok = await native.pair({ server: location.origin, deviceId: r.deviceId, token: r.token }).catch(() => null);
-  if (ok?.ok) LS.set(deviceKey(), r.deviceId); else post("/api/device/unpair", { deviceId: r.deviceId });
+  if (ok?.ok) { LS.set(deviceKey(), r.deviceId); reconnect(); } else post("/api/device/unpair", { deviceId: r.deviceId });
 }
 async function unpair() {
   if (!native) return;
@@ -1027,6 +1034,7 @@ async function unpair() {
   LS.set(deviceKey(), "");
   await native.unpair().catch(() => {});
   if (id) await post("/api/device/unpair", { deviceId: id }).catch(() => {});
+  reconnect();
 }
 let isReady = false, heldAsk = "";
 onNative("ask", d => { const t = String(d.text || "").trim(); if (!t) return; if (isReady) runText(t, false); else heldAsk = t; });   // Siri, Shortcuts, a hotkey
