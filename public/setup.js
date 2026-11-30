@@ -54,6 +54,29 @@ onNative("account", d => {
   else if (d.error && !$("#signin").hidden) { $("#signin-error").hidden = false; $("#signin-error").textContent = "Sign-in didn't finish: " + d.error; }
 });
 
+// ================================================================ People: the owner approves new sign-ins (Settings → People)
+async function people(el) {
+  el.innerHTML = "Loading…";
+  const a = await fetch("/api/access", { headers: hereHeaders() }).then(r => r.json()).catch(() => null);
+  if (!a?.owner) { el.innerHTML = `<p class="set-lead">Only J.A.S.S.I's owner sees sign-in requests.</p>`; return; }
+  owner = true;
+  const when = t => t ? new Date(t).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "";
+  el.innerHTML = `<p class="set-lead">J.A.S.S.I's phone link and voice are invite only. People already using J.A.S.S.I get in by themselves; anyone new asks you here first.</p>
+    <h4 class="tiles-h">Waiting for you</h4>
+    ${a.pending.length ? a.pending.map(p => `<div class="set-row"><span>${esc(p.name || p.email)}<small>${esc(p.email)} · asked ${esc(when(p.requested_at))}</small></span>
+      <span><button class="mini on" data-ok="${esc(p.user_id)}">Approve</button> <button class="mini danger" data-no="${esc(p.user_id)}">Deny</button></span></div>`).join("") : `<p class="set-lead">Nobody is waiting.</p>`}
+    ${a.decided.length ? `<h4 class="tiles-h">Decided</h4>${a.decided.map(p => `<div class="set-row"><span>${esc(p.name || p.email)}<small>${esc(p.email)} · ${p.status === "approved" ? "approved" : "refused"} ${esc(when(p.decided_at))}</small></span>
+      ${p.status === "approved" ? `<button class="mini danger" data-no="${esc(p.user_id)}">Remove</button>` : `<button class="mini" data-ok="${esc(p.user_id)}">Approve</button>`}</div>`).join("")}` : ""}`;
+  el.onclick = async e => {
+    const b = e.target.closest("[data-ok],[data-no]");
+    if (!b) return;
+    b.disabled = true;
+    const r = await post("/api/access/decide", { user_id: b.dataset.ok || b.dataset.no, approve: !!b.dataset.ok }).catch(() => null);
+    ctx.toast(r?.ok ? "Done" : "Not changed", r?.say || "Please try again.");
+    people(el);
+  };
+}
+
 // ================================================================ your account and the phone link (Settings → Account)
 // On the computer: sign in once, and your phone can reach this computer from anywhere. In the phone app: who is signed in.
 async function phoneLink(el) {
@@ -68,12 +91,17 @@ async function phoneLink(el) {
   if (S.host !== "node") return;
   const a = await fetch("/api/account").then(r => r.json()).catch(() => null);
   if (!a) return;
+  owner = !!a.owner;
+  const state = a.access === "approved" ? `Your phone can reach this computer from anywhere${a.relay?.live ? "" : " (connecting…)"}.`
+    : a.access === "denied" ? "The owner of J.A.S.S.I said no to this account, so the phone link and voice are off."
+    : "Waiting for the owner's approval. J.A.S.S.I on this computer works meanwhile; the phone link and voice start once they say yes.";
   el.innerHTML = a.signedIn
-    ? `<div class="set-row"><span>Phone link<small>Signed in as ${esc(a.user?.email || "")}. Your phone can reach this computer from anywhere${a.relay?.live ? "" : " (connecting…)"}.</small></span>
-        <button class="mini" id="st-acct-out">Sign out</button></div>`
+    ? `<div class="set-row"><span>Phone link<small>Signed in as ${esc(a.user?.email || "")}. ${state}</small></span>
+        <button class="mini" id="st-acct-out">Sign out</button></div>${a.owner ? `<div class="set-row"><span>Sign-in requests<small>${a.pending ? a.pending + " waiting for you" : "None waiting"}</small></span><button class="mini" id="st-people">Open</button></div>` : ""}`
     : `<div class="set-row"><span>Phone link<small>Sign in with Google so your phone can reach J.A.S.S.I on this computer. Use the same account in the phone app.</small></span>
         <button class="mini on" id="st-acct-in">Sign in</button></div>`;
-  const out = $("#st-acct-out"), inn = $("#st-acct-in");
+  const out = $("#st-acct-out"), inn = $("#st-acct-in"), ppl = $("#st-people");
+  if (ppl) ppl.onclick = () => openSettings("people");
   if (out) out.onclick = async () => { await post("/api/account/signout"); phoneLink(el); };
   if (inn) inn.onclick = () => {
     const url = location.origin + "/auth/account/start" + (native ? "?app=1" : "");
@@ -336,11 +364,12 @@ $("#ob-back").onclick = () => { if (step > 0) { step--; renderStep(); } };
 // ================================================================ settings
 const TABS = [
   ["account", "Account"], ["apps", "Apps"], ["money", "Money rules"], ["brain", "Brain"], ["voice", "Voice"],
-  ["invites", "Invites"], ["ai", "AI apps (MCP)"], ["data", "Diary & data"],
+  ["invites", "Invites"], ["people", "People"], ["ai", "AI apps (MCP)"], ["data", "Diary & data"],
 ];
+let owner = false;   // this computer is signed in as J.A.S.S.I's owner (shows People: sign-in requests)
 export function openSettings(tab = "account") {
   const S = ctx.getS();
-  const tabs = TABS.filter(([id]) => id !== "invites" || (S.host === "cloudflare" && S.me?.role === "owner"));
+  const tabs = TABS.filter(([id]) => (id !== "invites" || (S.host === "cloudflare" && S.me?.role === "owner")) && (id !== "people" || owner || tab === "people"));
   $("#settings").hidden = false;
   $("#settings-tabs").innerHTML = tabs.map(([id, l]) => `<button data-tab="${id}" class="${id === tab ? "on" : ""}">${l}</button>`).join("");
   $("#settings-tabs").onclick = e => { const b = e.target.closest("[data-tab]"); if (b) openSettings(b.dataset.tab); };
@@ -354,6 +383,7 @@ export function openSettings(tab = "account") {
     ${S.host === "cloudflare" ? `<div class="set-row"><span>Sign out<small>On this device.</small></span><a class="mini" href="/auth/logout" id="st-signout">Sign out</a></div>` : ""}
     <div id="st-phone-link"></div>`;
   if (tab === "account") phoneLink($("#st-phone-link"));
+  if (tab === "people") people(el);
   if (tab === "apps") { el.innerHTML = `<p class="set-lead">I can only use the apps you turn on here. Locked apps can never be turned on.</p><div id="st-apps"></div><div id="st-more"></div><div id="st-dev"></div>${native ? `<h4 class="tiles-h">Permissions</h4><div id="st-perms"></div>` : ""}`; appTiles($("#st-apps")); moreApps($("#st-more")); deviceApps($("#st-dev")); if (native) native.permissions().then(p => $("#st-perms") && nativePerms($("#st-perms"), p)); }
   if (tab === "money") { el.innerHTML = `<p class="set-lead">Checked in code before every payment. Test mode: no real money moves.</p><div id="st-money"></div>`; moneyRules($("#st-money")); }
   if (tab === "brain") {

@@ -24,3 +24,23 @@ export function makeVoice({ key, model = "scribe_v3", fetcher = (...a) => fetch(
   }
   return { transcribe };
 }
+
+// The hosted voice (supabase/functions/voice): the ElevenLabs key stays in the cloud, in Supabase Vault. This computer
+// asks as the signed-in person; only approved people get an answer. Same answers and error codes as the local one.
+export function makeCloudVoice({ account, fetcher = (...a) => fetch(...a) }) {
+  async function transcribe(audio) {
+    if (!audio?.byteLength || audio.byteLength > MAX_AUDIO) throw Object.assign(new Error("too long"), { code: "too_long", status: 413 });
+    let tok;
+    try { tok = await account.token(); } catch { throw Object.assign(new Error("sign in"), { code: "sign_in", status: 401 }); }
+    let res;
+    try { res = await fetcher(`${account.url}/functions/v1/voice/transcribe`, { method: "POST", headers: { apikey: account.key, authorization: "Bearer " + tok, "content-type": "audio/wav" }, body: audio, signal: AbortSignal.timeout(25000) }); }
+    catch { throw Object.assign(new Error("unreachable"), { code: "failed", status: 502 }); }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) throw Object.assign(new Error("sign in"), { code: "sign_in", status: 401 });
+    if (res.status === 403) throw Object.assign(new Error("not approved"), { code: "not_approved", status: 403 });
+    if (res.status === 413) throw Object.assign(new Error("too long"), { code: "too_long", status: 413 });
+    if (!res.ok || !data.ok) throw Object.assign(new Error("failed"), { code: "failed", status: 502 });
+    return String(data.text || "").trim();
+  }
+  return { transcribe };
+}

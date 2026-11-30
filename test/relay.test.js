@@ -142,3 +142,49 @@ test("Windows ears: a short recording goes to ElevenLabs with the key and J.A.S.
   const down = makeVoice({ key: "k", fetcher: async () => { throw new Error("offline"); } });
   await assert.rejects(() => down.transcribe(Buffer.from("x")), { code: "failed" });
 });
+
+test("hosted voice from the computer: asks the cloud as the signed-in person; not approved and not signed in are plain codes", async () => {
+  const { makeCloudVoice } = await import("../server/voice.js");
+  let sent;
+  const account = { url: "https://x.supabase.co", key: "pub", token: async () => "tok" };
+  const ok = makeCloudVoice({ account, fetcher: async (url, o) => { sent = { url, auth: o.headers.authorization, key: o.headers.apikey, size: o.body.length }; return { ok: true, status: 200, json: async () => ({ ok: true, text: " Jassi, hi. " }) }; } });
+  assert.equal(await ok.transcribe(Buffer.from("RIFF")), "Jassi, hi.");
+  assert.deepEqual(sent, { url: "https://x.supabase.co/functions/v1/voice/transcribe", auth: "Bearer tok", key: "pub", size: 4 });
+  const no = code => makeCloudVoice({ account, fetcher: async () => ({ ok: false, status: code, json: async () => ({ ok: false }) }) });
+  await assert.rejects(() => no(403).transcribe(Buffer.from("x")), { code: "not_approved" });
+  await assert.rejects(() => no(401).transcribe(Buffer.from("x")), { code: "sign_in" });
+  await assert.rejects(() => no(500).transcribe(Buffer.from("x")), { code: "failed" });
+  const out = makeCloudVoice({ account: { ...account, token: async () => { throw new Error("not signed in"); } } });
+  await assert.rejects(() => out.transcribe(Buffer.from("x")), { code: "sign_in" });
+});
+
+test("sign-in requests: the owner hears about new ones once, decides through the database, and nobody else sees any", async () => {
+  const { makeAccess } = await import("../server/access.js");
+  fresh();
+  const heard = [];
+  rt.bus.add({ send: m => { if (m.startsWith("event: access")) heard.push(JSON.parse(m.split("\n")[1].slice(6))); } });
+  let isOwner = true, requests = [{ user_id: "11111111-1111-1111-1111-111111111111", email: "a@b.c", name: "A" }];
+  const decided = [];
+  const account = { signedIn: true, db: async (p, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    const reply = v => ({ ok: true, status: 200, json: async () => v });
+    if (p === "rpc/my_access") return reply("approved");
+    if (p === "rpc/is_owner") return reply(isOwner);
+    if (p === "rpc/decide_access") { decided.push(body); requests = []; return reply(true); }
+    if (p.startsWith("access_requests?status=eq.pending")) return reply(requests);
+    return reply([]);
+  } };
+  const a = makeAccess({ account });
+  await a.check(); await a.check();
+  assert.equal(heard.length, 1);                                   // told once, not on every check
+  assert.deepEqual(heard[0].fresh, [{ name: "A", email: "a@b.c" }]);
+  assert.equal(a.pending, 1);
+  assert.equal((await a.decide("nope", true)).ok, false);         // not a real request id: the database isn't even asked
+  assert.equal(decided.length, 0);
+  assert.equal((await a.decide("11111111-1111-1111-1111-111111111111", true)).ok, true);
+  assert.deepEqual(decided[0], { p_user: "11111111-1111-1111-1111-111111111111", p_approve: true });
+  assert.equal(a.pending, 0);
+  isOwner = false; requests = [{ user_id: "22222222-2222-2222-2222-222222222222", email: "x@y.z" }];
+  const l = await a.list();
+  assert.equal(l.owner, false); assert.deepEqual(l.pending, []);  // not the owner: no one else's requests
+});
