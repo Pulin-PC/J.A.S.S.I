@@ -28,6 +28,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": [
+      "resources/**/*"
+    ],
     "category": "Productivity",
     "shortDescription": "One assistant for all your apps",
     "macOS": {

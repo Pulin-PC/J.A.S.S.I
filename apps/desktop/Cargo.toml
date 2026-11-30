@@ -2,7 +2,7 @@
 name = "jassi-desktop"
 version = "0.4.1"
 edition = "2021"
-description = "J.A.S.S.I for macOS and Windows: a thin shell around the web app (docs/native-contract.md)"
+description = "J.A.S.S.I for macOS and Windows: runs J.A.S.S.I on this computer and shows it (docs/native-contract.md)"
 license = "MIT"
 publish = false
 
@@ -13,6 +13,7 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 url = "2"
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
