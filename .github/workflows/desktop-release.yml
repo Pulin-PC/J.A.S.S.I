@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15   # a fixed image: the macos-latest pool sat queued for 15+ minutes on 30 Nov 2026
             args: --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":true}}'
             built: target/universal-apple-darwin/release/bundle/dmg/*.dmg
             name: JASSI-macos.dmg
