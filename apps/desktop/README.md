@@ -40,7 +40,7 @@ Run the tests (every safety rule as plain logic):
 cargo test
 ```
 
-Once per Mac, make this Mac's own signing certificate (free, stays on this Mac). `dev/env.sh` then signs every build with it, so macOS keeps the Accessibility, microphone and speech permissions across rebuilds instead of treating each build as a new app:
+`dev/env.sh` signs every build with the release certificate in `~/.jassi/keys` (made once by `dev/release-signing.sh`), the same one published updates carry. macOS then sees every local build and every update as the same app and keeps the Accessibility, microphone, speech and Automation permissions. It keeps that certificate in its own keychain (`jassi-signing.keychain-db`), so building never asks for a password. On a Mac without those keys, make a certificate for that Mac instead (its builds and published updates then count as two different apps):
 
 ```bash
 sh dev/local-signing.sh
