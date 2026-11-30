@@ -5,14 +5,14 @@ import { native, onNative } from "./native.js";
 import { createEar } from "./ear.js";
 import { recordUntilSilence, transcribe } from "./recorder.js";
 import { trace, newTurn, turnId } from "./trace.js";
+import { hereHeaders, setHereUser, eventsUrl } from "./here.js";
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
 const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
-// From a paired app, every request says which device it is: what you ask on the Mac then stays on the Mac.
-const hereId = () => (window.jassiNative ? LS.get("jassi.device." + (S?.me?.email || "local")) || "" : "");
-const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-turn": turnId(), ...(hereId() ? { "x-here-device": hereId() } : {}) }, body: JSON.stringify(body || {}) }).then(r => r.json());
+// Every request says which device and page it is: what you ask on the phone stays on the phone (here.js).
+const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-turn": turnId(), ...hereHeaders() }, body: JSON.stringify(body || {}) }).then(r => r.json());
 const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 let S = null;                 // server snapshot
@@ -845,9 +845,10 @@ function updateStats() {
   $("#st-blocked").textContent = stats.blocked;
 }
 async function refresh() {
-  const res = await fetch("/api/state");
+  const res = await fetch("/api/state", { headers: hereHeaders() });
   if (res.status === 401) { showSignin(await res.json()); throw new Error("signed out"); }
   S = await res.json();
+  setHereUser(S.me?.email);
   parser = new Parser(S.contacts, S.blocked);
   timers = S.timers;
   renderMoney(); renderUpcoming(); renderDiary(); updateStats(); renderApps(); renderMe();
@@ -896,7 +897,7 @@ setInterval(() => {
 
 // ================================================================ live events from the server
 function connect() {
-  const es = new EventSource("/api/events");
+  const es = new EventSource(eventsUrl());   // only this device's cards and actions
   const live = on => { const p = $("#pill-live"); p.classList.toggle("on", on); p.classList.toggle("warn", !on); p.lastChild.textContent = on ? "Connected" : "Reconnecting…"; };
   es.addEventListener("hello", () => live(true));
   es.addEventListener("action", e => onAction(JSON.parse(e.data)));
@@ -991,7 +992,7 @@ async function ensurePaired() {
   if (have && online(S.devices)) return;
   if (have && (S.devices || []).some(d => d.id === have)) {
     await new Promise(r => setTimeout(r, 4000));
-    const st = await fetch("/api/state").then(r => r.json()).catch(() => null);
+    const st = await fetch("/api/state", { headers: hereHeaders() }).then(r => r.json()).catch(() => null);
     if (online(st?.devices)) return;
     post("/api/device/unpair", { deviceId: have }).catch(() => {});
   }

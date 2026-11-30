@@ -41,14 +41,32 @@ export const DEFAULT_SETTINGS = { apps: {}, autoPayUnder: 5000, dailyCap: 10000 
 export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], lastOrder: null, orders: [],
   settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false });
 
+// ---------------------------------------------------------------- who may see what
+// Every request runs as one device and one page (server/device.js sets the resolver). What a request starts belongs
+// to it: its "needs your OK" card, its action cards, its timers. A paired device sees only its own; a plain browser
+// page sees only its own. Only things nobody asked from a device (your own AI app through /mcp) go to every page.
+let scopeOf = () => ({ device: "", page: "" });
+export const setScopeOf = f => { scopeOf = f; };
+export const hereScope = () => scopeOf();
+export function sees(viewer = {}, to) {
+  if (!to || (!to.device && !to.page)) return true;
+  return to.device ? viewer.device === to.device : viewer.page === to.page;
+}
+// Started by a request, so shown only where it was asked. Everything else (diary, calendar, brain on/off) is the account's.
+const SCOPED = new Set(["action", "approval", "approval_done", "codemode", "thinking", "timer"]);
+
 // ---------------------------------------------------------------- live event bus
 export function makeBus() {
-  const clients = new Set();   // each: { send(text) } -> false when the client is gone
+  const clients = new Set();   // each: { send(text), device?, page? } -> send returns false when the client is gone
   return {
     add(c) { clients.add(c); return () => clients.delete(c); },
-    emit(type, data) {
+    emit(type, data, to) {
+      if (to === undefined && SCOPED.has(type)) to = scopeOf();
       const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-      for (const c of clients) { try { if (c.send(msg) === false) clients.delete(c); } catch { clients.delete(c); } }
+      for (const c of clients) {
+        if (!sees(c, to)) continue;
+        try { if (c.send(msg) === false) clients.delete(c); } catch { clients.delete(c); }
+      }
     },
     get size() { return clients.size; },
   };
@@ -63,25 +81,28 @@ export function makeApprovals(bus) {
       const id = "ok_" + (++seq) + "_" + Date.now().toString(36);
       onId?.(id);
       const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: 60000 };
+      const to = scopeOf();   // asked here: only here can see it or answer it
       return new Promise(resolve => {
         const finish = (yes, why) => {
           if (!pending.has(id)) return;
           clearTimeout(timer); pending.delete(id);
-          bus.emit("approval_done", { id, yes, why });
+          bus.emit("approval_done", { id, yes, why }, to);
           resolve(yes);
         };
         const timer = setTimeout(() => finish(false, "timed out"), item.timeoutMs);
-        pending.set(id, { item, finish });
-        bus.emit("approval", item);
+        pending.set(id, { item, finish, to });
+        bus.emit("approval", item, to);
       });
     },
-    answer(id, yes, why) {
+    // `from`: the device and page answering. Another device's question can't be answered from here (a test or the
+    // server itself answers without one).
+    answer(id, yes, why, from) {
       const p = pending.get(id);
-      if (!p) return false;
+      if (!p || (from && !sees(from, p.to))) return false;
       p.finish(!!yes, why || (yes ? "approved" : "declined"));
       return true;
     },
-    list() { return [...pending.values()].map(p => p.item); },
+    list(viewer) { return [...pending.values()].filter(p => !viewer || sees(viewer, p.to)).map(p => p.item); },
   };
 }
 

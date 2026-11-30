@@ -1,7 +1,7 @@
 // Host-neutral API routes (Node server and Cloudflare Durable Object both use this).
 // Live streams (/api/events, /api/brain/listen) and static files are handled by each host.
-import { withDevice, platformOf } from "./device.js";
-import { rt, freshState } from "./runtime.js";
+import { withDevice, platformOf, hereScope } from "./device.js";
+import { rt, freshState, sees } from "./runtime.js";
 import { call, stepToCall, TOOLS } from "./tools.js";
 import { buildScript, runPlan } from "./codemode.js";
 import { ask, answer, brainInfo, tokenOk, bearer } from "./brain.js";
@@ -26,11 +26,11 @@ export async function snapshot() {
     contacts: demo.contacts.map(c => ({ name: c.name, aliases: c.aliases })),
     blocked: demo.blocked_apps, limits: LIMITS, spentToday: rt.spentToday(),
     events: state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when),
-    timers: state.timers.filter(t => t.fireAt > Date.now()),
+    timers: state.timers.filter(t => t.fireAt > Date.now() && sees(hereScope(), t.to)).map(({ to, ...t }) => t),
     protocols: Object.entries(state.protocols || {}).map(([name, p]) => ({ name, at: p.at || "", steps: p.steps.length })),
     lastOrder: state.lastOrder,
     diary: rt.diaryToday().slice(0, 40),
-    pending: rt.approvals.list(),
+    pending: rt.approvals.list(hereScope()),
     brain: await brainInfo(),
     tools: TOOLS.map(t => ({ name: t.name, kind: t.kind, app: t.app })),
     diaryDir: rt.diaryLabel, host: rt.host,
@@ -51,10 +51,13 @@ function ics(id) {
 export async function api(method, path, bodyText, headers = {}, query = null) {
   // A paired app says which device it is: everything this request does stays on that device (device.js, withDevice).
   // The brain's own tool calls (/mcp) stay on the device the question was asked on.
-  const brain = path === "/mcp";
-  const from = brain ? rt.brainCtx?.from : headers?.["x-here-device"];
-  const kind = brain ? rt.brainCtx?.platform : platformOf(headers?.["user-agent"]);
-  return withDevice(String(from || "").slice(0, 40), () => route(method, path, bodyText, headers, query), kind);
+  // The brain's /mcp calls with no question open reach no device at all ("none" matches no device).
+  const brain = path === "/mcp" && tokenOk(bearer(headers));
+  const ctx = brain ? rt.brainCtx : null;
+  const from = brain ? ctx?.from : headers?.["x-here-device"];
+  const kind = brain ? (ctx ? ctx.platform : "none") : platformOf(headers?.["user-agent"]);
+  const page = brain ? ctx?.page : headers?.["x-here-page"];
+  return withDevice(String(from || "").slice(0, 40), () => route(method, path, bodyText, headers, query), kind, page);
 }
 async function route(method, path, bodyText, headers = {}, query = null) {
   if (path === "/mcp") return mcpRespond(method, bodyText, headers);
@@ -146,7 +149,7 @@ async function route(method, path, bodyText, headers = {}, query = null) {
     }
     case "POST /api/tool": return J(200, await logged("tool", headers, { tool: String(b.name || "") }, () => call(b.name, b.args || {}, { origin: "you", via: "tap" })));
     case "POST /api/ask": return J(200, await logged("ask", headers, { text: String(b.text || "") }, () => ask(String(b.text || ""))));
-    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes) })));
+    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes, undefined, hereScope()) })));
     case "POST /api/log": {
       if (!keeping()) return J(200, { ok: true, kept: 0 });
       const list = cleanBatch(b.events);

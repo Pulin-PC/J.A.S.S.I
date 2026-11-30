@@ -2,7 +2,7 @@
 // The same list is served to the dashboard, the AI brain and any MCP client (server/mcp.js).
 // call() is the ONLY way to run a tool: it asks the guard, waits for your OK when needed, runs, and writes the diary.
 import { decide, looksLikeInjection, screenRisk } from "./guard.js";
-import { rt, hhmm } from "./runtime.js";
+import { rt, hhmm, hereScope } from "./runtime.js";
 import { businessMetrics } from "./metrics.js";
 import { SITES, APP_ALIAS } from "../public/reflex.js";
 import { deviceOp, deviceSay, SESSION_MS, allScanned, findScanned, targetFor } from "./device.js";
@@ -233,7 +233,7 @@ export const TOOLS = [
     check: a => need(a.seconds > 0 || a.at > Date.now(), "For how long?"),
     run(a) {
       const t = { id: uid("tm"), label: a.label || (a.at ? "Alarm" : "Timer"), fireAt: a.at || Date.now() + a.seconds * 1000 };
-      rt.state.timers.push(t); rt.save(); rt.bus.emit("timer", t);
+      rt.state.timers.push({ ...t, to: hereScope() }); rt.save(); rt.bus.emit("timer", t);   // rings only where it was set
       return { say: a.at ? `Alarm set for ${hhmm(t.fireAt)}.` : `Timer set for ${fmtDur(a.seconds)}.`, ...t };
     },
   },
@@ -246,7 +246,7 @@ export const TOOLS = [
     check: a => { need(a.text, "Remind you about what?"); need(a.when, "When should I remind you? Say a time, like 'at 6 pm'."); },
     run(a) {
       const t = { id: uid("rm"), label: a.text, fireAt: Number(a.when) };
-      rt.state.timers.push(t); rt.save(); rt.bus.emit("timer", t);
+      rt.state.timers.push({ ...t, to: hereScope() }); rt.save(); rt.bus.emit("timer", t);
       return { say: `I'll remind you at ${hhmm(t.fireAt)}: ${a.text}.`, ...t };
     },
   },

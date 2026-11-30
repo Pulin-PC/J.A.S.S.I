@@ -300,13 +300,15 @@ const IN_CALL = /^(ringing|calling|connecting|waiting for (others|answer))(…|\
 export async function whatsappCall({ app, to, video = false }) {
   const kind = video ? "video" : "voice";
   const nothing = "I didn't call anyone.";
-  const out = (chat, ok) => ok
+  // "Calling" only when the device saw the call start. Otherwise say exactly that it didn't.
+  const out = (chat, ok, sure = false) => ok
     ? { say: `Calling ${chat} on WhatsApp${video ? " video" : ""}.`, to: chat, called: true, app: { id: app.id, name: app.name } }
-    : { say: `I pressed the ${kind} call button for ${chat} in WhatsApp, but couldn't confirm it's ringing. Please check.`, to: chat, called: "unconfirmed", app: { id: app.id, name: app.name } };
+    : sure ? { say: `WhatsApp didn't start the ${kind} call to ${chat}. Nobody was called. Try again, or tap the call button yourself.`, to: chat, called: false, app: { id: app.id, name: app.name } }
+    : { say: `I tapped the ${kind} call button for ${chat} in WhatsApp, but couldn't see the call start. Please check.`, to: chat, called: "unconfirmed", app: { id: app.id, name: app.name } };
   const r = await deviceOp("chat_call", { app: "whatsapp", to, video }, 15000, app.target);
   if (r.ok) {
     need(!r.data?.options?.length, `More than one chat matches "${to}": ${(r.data?.options || []).slice(0, 4).join(", ")}. Which one? ${nothing}`);
-    return out(cut(r.data?.chat, 80) || to, !!r.data?.calling);
+    return out(cut(r.data?.chat, 80) || to, !!r.data?.calling, true);   // the Mac watches for the call window itself
   }
   if (r.error === "no_chat") throw friendly(`I couldn't find a chat called "${to}" in WhatsApp. ${nothing}`);
   if (r.error !== "unknown_op" && r.error !== "unsupported") throw friendly(deviceSay(r.error));

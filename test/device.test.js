@@ -15,9 +15,10 @@ function fresh() {
   Object.assign(rt, { demo, state: freshState(), bus, approvals: makeApprovals(bus), deviceHub: makeDeviceHub(), save() {}, diary() {}, spentToday: () => 0, addSpent() {}, registerDevice: null, unregisterDevice: null });
 }
 // Answer every "needs your OK" the same way, and remember what was asked.
-function autoAnswer(yes) {
+// A pretend person looking at one device (or page): sees and answers only what was asked there.
+function autoAnswer(yes, viewer = {}) {
   const asked = [];
-  rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
+  rt.bus.add({ ...viewer, send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
   return asked;
 }
 // A pretend native app: polls for work and answers from a script.
@@ -212,4 +213,39 @@ test("open_app: the installed app on the device first, then the website, otherwi
     // A website is first offered to the device, in case an installed app owns it (WhatsApp, Spotify…); this one has none.
     assert.deepEqual(ops.filter(o => o.op === "open_url").map(o => o.args.url), ["https://www.instagram.com"]);
   } finally { stop(); }
+});
+
+// ---------------------------------------------------------------- what one device asks stays on that device
+test("a question asked on the phone is shown and answered on the phone only, never on the Mac", async () => {
+  const { makeBus, makeApprovals, sees } = await import("../server/runtime.js");
+  const { withDevice, viewerOf, hereScope } = await import("../server/device.js");
+  const bus = makeBus();
+  Object.assign(rt, { bus, approvals: makeApprovals(bus) });
+  const phone = (await pairDevice({ platform: "android" })).deviceId, mac = (await pairDevice({ platform: "macos" })).deviceId;
+  const seen = { phone: [], mac: [], browser: [], forged: [] };
+  const watch = (who, viewer) => bus.add({ ...viewer, send: m => seen[who].push(m.split("\n")[0]) });
+  watch("phone", viewerOf(phone, "pg_aaaaaaaaaaaaaaaa"));
+  watch("mac", viewerOf(mac, "pg_bbbbbbbbbbbbbbbb"));
+  watch("browser", viewerOf("", "pg_cccccccccccccccc"));
+  watch("forged", viewerOf("dev_not_mine", "pg_aaaaaaaaaaaaaaaa"));   // not a device of this account: just a page
+  let id;
+  const asked = withDevice(phone, () => rt.approvals.request({ level: "confirm", title: "Call Aditi Sinha", onId: x => { id = x; } }), "", "pg_aaaaaaaaaaaaaaaa");
+  assert.deepEqual(seen.mac, []); assert.deepEqual(seen.browser, []); assert.deepEqual(seen.phone, ["event: approval"]);
+  assert.deepEqual(seen.forged, []);                                     // the page id alone doesn't open a device's cards
+  // The Mac can't see it in its snapshot and can't answer it, even with its id.
+  assert.equal(rt.approvals.list({ device: mac, page: "pg_bbbbbbbbbbbbbbbb" }).length, 0);
+  assert.equal(rt.approvals.answer(id, true, "", { device: mac, page: "pg_bbbbbbbbbbbbbbbb" }), false);
+  assert.equal(rt.approvals.answer(id, true, "", { device: "", page: "pg_aaaaaaaaaaaaaaaa" }), false);
+  assert.equal(rt.approvals.list({ device: phone, page: "" }).length, 1);
+  assert.equal(rt.approvals.answer(id, true, "", { device: phone, page: "" }), true);
+  assert.equal(await asked, true);
+  assert.deepEqual(seen.mac, []); assert.deepEqual(seen.phone, ["event: approval", "event: approval_done"]);
+  // Action cards follow the same rule; account things (the diary) go everywhere.
+  withDevice(mac, () => bus.emit("action", { phase: "start" }), "", "pg_bbbbbbbbbbbbbbbb");
+  bus.emit("diary", {});
+  assert.deepEqual(seen.phone.slice(-1), ["event: diary"]); assert.deepEqual(seen.mac, ["event: action", "event: diary"]);
+  // A plain browser page: its own page only.
+  withDevice("", () => bus.emit("timer", {}), "macos", "pg_cccccccccccccccc");
+  assert.equal(seen.browser.filter(x => x === "event: timer").length, 1); assert.equal(seen.mac.filter(x => x === "event: timer").length, 0);
+  assert.ok(sees({}, undefined)); assert.deepEqual(withDevice("x", () => hereScope(), "", "bad"), { device: "", page: "" });
 });

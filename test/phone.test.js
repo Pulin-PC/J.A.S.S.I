@@ -14,9 +14,10 @@ function fresh() {
   const bus = makeBus();
   Object.assign(rt, { demo, state: freshState(), bus, approvals: makeApprovals(bus), deviceHub: makeDeviceHub(), save() {}, diary() {}, spentToday: () => 0, addSpent() {}, registerDevice: null, unregisterDevice: null });
 }
-function autoAnswer(yes) {
+// A pretend person looking at one device (or page): sees and answers only what was asked there.
+function autoAnswer(yes, viewer = {}) {
   const asked = [];
-  rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
+  rt.bus.add({ ...viewer, send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
   return asked;
 }
 // A pretend phone: `screen()` says what is in front now; `onOp` may change it.
@@ -268,7 +269,7 @@ test("this device only: asked on the Mac, nothing ever goes to the phone (same a
   for (const d of [mac, droid]) (async () => { while (on) { const op = await nextOp(d.dev, 50); if (!op) continue; seen[d.id].push(op.op);
     const r = op.op === "chat_send" ? { ok: true, data: { chat: "Aditi Sinha", sent: !!op.args.send, options: [] } } : { ok: true, data: { done: true } };
     deviceResult(d.dev, { id: op.id, ...r }); } })();
-  autoAnswer(true);
+  autoAnswer(true, { device: mac.id });
   try {
     await new Promise(r => setTimeout(r, 120));   // both have been seen: both online
     assert.equal(withDevice(mac.id, () => phoneApp("whatsapp")).target.device, mac.id);

@@ -13,9 +13,10 @@ function fresh() {
   const bus = makeBus();
   Object.assign(rt, { demo, state: freshState(), bus, approvals: makeApprovals(bus), deviceHub: makeDeviceHub(), save() {}, diary() {}, spentToday: () => 0, addSpent() {}, registerDevice: null, unregisterDevice: null });
 }
-function autoAnswer(yes) {
+// A pretend person looking at one device (or page): sees and answers only what was asked there.
+function autoAnswer(yes, viewer = {}) {
   const asked = [];
-  rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
+  rt.bus.add({ ...viewer, send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
   return asked;
 }
 async function device(platform, apps, onOp) {
@@ -169,9 +170,9 @@ test("WhatsApp call on a Mac is one step, to the Mac only", async () => {
   const apps = [{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }];
   const phone = await device("android", [{ id: "com.whatsapp", name: "WhatsApp" }], () => ({ ok: true, data: {} }));
   const mac = await device("macos", apps, op => ({ ok: true, data: { chat: "Aditi Sinha", calling: true, options: [] } }));
-  autoAnswer(true);
+  const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
+  autoAnswer(true, { device: macId });
   try {
-    const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
     const r = await withDevice(macId, () => call("call_person", { to: "Aditi Sinha", via: "whatsapp", video: true }, { origin: "you" }));
     assert.equal(r.say, "Calling Aditi Sinha on WhatsApp video.");
     assert.deepEqual(mac.ops.map(o => [o.op, o.args.video]), [["chat_call", true]]);
@@ -183,9 +184,9 @@ test("a call asked on one device never looks up contacts or dials on another", a
   fresh();
   const phone = await device("android", [], contactsOp);
   const mac = await device("macos", [], op => op.op === "contacts" ? contactsOp(op) : { ok: true, data: { how: "dial" } });
-  autoAnswer(true);
+  const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
+  autoAnswer(true, { device: macId });
   try {
-    const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
     const r = await withDevice(macId, () => call("call_person", { to: "Mom" }, { origin: "you" }));
     assert.equal(r.say, "Mom's number is ready to dial. Tap Call.");
     assert.equal(phone.ops.length, 0);
@@ -314,4 +315,60 @@ test("screen_look: the picture goes to the brain once and is not kept; tap_at mu
     assert.equal(tap.ok, true); assert.equal(asked.at(-1).level, "confirm");                         // a spot has no name: it asks
     assert.deepEqual(p.ops.at(-1).args.x, 300);
   } finally { p.stop(); }
+});
+
+test("timers ring only on the device that set them", async () => {
+  fresh();
+  rt.state.settings.apps = {};
+  const phone = (await pairDevice({ platform: "android" })).deviceId, mac = (await pairDevice({ platform: "macos" })).deviceId;
+  await withDevice(phone, () => call("set_timer", { seconds: 600, label: "Tea" }, { origin: "you" }));
+  const { snapshot } = await import("../server/api.js");
+  assert.equal((await withDevice(phone, () => snapshot())).timers.length, 1);
+  assert.equal((await withDevice(mac, () => snapshot())).timers.length, 0);
+});
+
+test("the brain works one person's questions one at a time, each on the device it was asked on", async () => {
+  fresh();
+  const { ask } = await import("../server/brain.js");
+  const phone = (await pairDevice({ platform: "android" })).deviceId, mac = (await pairDevice({ platform: "macos" })).deviceId;
+  const during = [];
+  rt.brainOnline = async () => true;
+  rt.brainAsk = async q => { during.push([q.text, rt.brainCtx.from]); await sleep(40); during.push([q.text, rt.brainCtx.from]); return { say: "ok" }; };
+  try {
+    await Promise.all([withDevice(phone, () => ask("call Aditi")), withDevice(mac, () => ask("open Keynote"))]);
+    assert.deepEqual(during, [["call Aditi", phone], ["call Aditi", phone], ["open Keynote", mac], ["open Keynote", mac]]);
+    assert.equal(rt.brainCtx, null);   // between questions the brain's tools reach no device
+  } finally { rt.brainOnline = null; rt.brainAsk = null; rt.brainTurn = null; }
+});
+
+test("the brain's tools reach no device when no question is open, and other AI apps never borrow a question's device", async () => {
+  fresh();
+  const { api } = await import("../server/api.js");
+  rt.brainToken = "brain-secret";
+  const p = await device("android", [], () => ({ ok: true, data: { how: "calling" } }));
+  const callIt = auth => api("POST", "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "device", arguments: { action: "flashlight_on" } } }),
+    { authorization: "Bearer " + auth, "content-type": "application/json" });
+  try {
+    rt.brainCtx = null;
+    const r = JSON.parse((await callIt("brain-secret")).body);
+    assert.match(r.result.content[0].text, /can't reach your phone/i);
+    assert.equal(p.ops.length, 0);
+    const macId = (await pairDevice({ platform: "macos" })).deviceId;
+    rt.brainCtx = { id: "q1", from: macId, platform: "macos", page: "" };      // the Mac's question is open
+    await callIt("brain-secret");
+    assert.equal(p.ops.length, 0);                                            // the brain, working for the Mac, can't reach the phone
+  } finally { p.stop(); rt.brainToken = ""; rt.brainCtx = null; }
+});
+
+test("WhatsApp call on a Mac: a call already open, or one that never starts, is said plainly", async () => {
+  for (const [reply, words] of [[{ ok: false, error: "busy" }, /already open.*didn't call anyone/], [{ ok: true, data: { chat: "Aditi Sinha", calling: false, options: [] } }, /didn't start the voice call to Aditi Sinha\. Nobody was called/]]) {
+    fresh();
+    const mac = await device("macos", [{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }], () => reply);
+    const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
+    autoAnswer(true, { device: macId });
+    try {
+      const r = await withDevice(macId, () => call("call_person", { to: "Aditi Sinha", via: "whatsapp" }, { origin: "you" }));
+      assert.match(r.say, words); assert.notEqual(r.called, true);
+    } finally { mac.stop(); }
+  }
 });

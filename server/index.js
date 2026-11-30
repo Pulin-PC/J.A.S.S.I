@@ -16,6 +16,7 @@ try { // tiny .env loader
 
 const { rt, makeBus } = await import("./runtime.js");
 await import("./store.js");
+const { viewerOf } = await import("./device.js");
 rt.checkReleases = true;   // tell paired apps about new J.A.S.S.I versions (server/release.js)
 rt.runScript = (await import("./sandbox.js")).runScript;   // Code Mode (server/isolate.js)
 const { api } = await import("./api.js");
@@ -42,10 +43,10 @@ function trusted(req, url) {
 
 const readBody = req => new Promise(r => { let b = ""; req.on("data", c => { b += c; if (b.length > 1e6) req.destroy(); }); req.on("end", () => r(b)); });
 
-function stream(req, res, bus, hello) {
+function stream(req, res, bus, hello, viewer = {}) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   res.write(`event: hello\ndata: ${JSON.stringify(hello)}\n\n`);
-  const off = bus.add({ send: m => res.write(m) });
+  const off = bus.add({ send: m => res.write(m), ...viewer });
   const ping = setInterval(() => res.write(": ping\n\n"), 15000);
   return new Promise(done => res.on("close", () => { off(); clearInterval(ping); done(); }));
 }
@@ -54,7 +55,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   try {
     if ((url.pathname.startsWith("/api/") || url.pathname === "/mcp") && !trusted(req, url)) { res.writeHead(403, { "content-type": "application/json" }); return res.end('{"error":"forbidden"}'); }
-    if (url.pathname === "/api/events") return stream(req, res, rt.bus, { at: Date.now() });
+    if (url.pathname === "/api/events") return stream(req, res, rt.bus, { at: Date.now() }, viewerOf(url.searchParams.get("device"), url.searchParams.get("page")));
     if (url.pathname === "/api/brain/listen") {
       if (!tokenOk(bearer(req.headers))) { res.writeHead(401); return res.end(); }
       rt.bus.emit("brain", { on: true });

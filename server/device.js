@@ -1,7 +1,7 @@
 // Screen control: the server's end of the private line to a native app (docs/native-contract.md §4).
 // The app asks "anything for me?" with short requests (/api/device/next), does one thing, and reports back
 // (/api/device/result). Every screen tool in tools.js goes through deviceOp(), after the safety guard.
-import { rt } from "./runtime.js";
+import { rt, setScopeOf } from "./runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // ---------------------------------------------------------------- "this device only"
@@ -11,11 +11,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // Without a device id (a plain browser, or a page from before ids were sent), the kind of computer or phone the
 // request came from (its user agent) decides instead: asked from a Mac, only Macs; from Android, only Android.
 const here = new AsyncLocalStorage();
-export const withDevice = (id, fn, platform = "") => here.run({ id: String(id || ""), platform: String(platform || "") }, fn);
+const cleanPage = p => (/^pg_[a-f0-9]{16}$/.test(String(p || "")) ? String(p) : "");
+export const withDevice = (id, fn, platform = "", page = "") => here.run({ id: String(id || ""), platform: String(platform || ""), page: cleanPage(page) }, fn);
 export function hereDevice() {
   const id = here.getStore()?.id || "";
   return id && rt.state?.devices?.[id] ? id : "";
 }
+// The device and page this request belongs to (runtime.js uses it to keep cards and events there).
+export function hereScope() { return { device: hereDevice(), page: here.getStore()?.page || "" }; }
+setScopeOf(hereScope);
+// Who is watching a live event stream: a paired device of this account (checked), and the page.
+export function viewerOf(device, page) { const d = String(device || ""); return { device: d && rt.state?.devices?.[d] ? d : "", page: cleanPage(page) }; }
 export function herePlatform() {
   const id = hereDevice();
   return id ? rt.state.devices[id].platform : here.getStore()?.platform || "";
@@ -201,6 +207,7 @@ export const DEVICE_SAY = {
   no_banner: "I couldn't show the Stop banner, so I didn't touch anything.",
   bad_args: "I couldn't do that step.",
   unknown_op: "Update the J.A.S.S.I app on your device to do that.",
+  busy: "A WhatsApp call window is already open on this device, so I didn't call anyone. End or close that call, then ask again.",
   contacts_permission: "J.A.S.S.I needs permission to read your contacts. Allow it on your device, then ask again.",
   notification_access: "Turn on notification access for J.A.S.S.I first. I've opened the page: switch J.A.S.S.I on there.",
   no_permission: "J.A.S.S.I needs permission for that on this device. Allow it in the settings that just opened, then try again.",

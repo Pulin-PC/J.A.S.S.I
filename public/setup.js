@@ -1,9 +1,10 @@
 // Sign-in screen, first-time setup (onboarding) and Settings. Plain words everywhere.
+import { hereHeaders } from "./here.js";
 import { native, nativeAuth, authChallenge, onNative } from "./native.js";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
-const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then(r => r.json());
+const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...hereHeaders() }, body: JSON.stringify(body || {}) }).then(r => r.json());
 const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 let ctx = null;   // { getS, refresh, toast, runText, prefs }

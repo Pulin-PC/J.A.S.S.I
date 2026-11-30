@@ -8,7 +8,7 @@ import demo from "../data/demo.json";
 import { withRt, makeBus, makeApprovals, freshState, today, hhmm, diaryHeader, diaryEntry, parseDiary } from "../server/runtime.js";
 import { api } from "../server/api.js";
 import { record, KEEP_DAYS, KEEP_ROWS } from "../server/eventlog.js";
-import { makeDeviceHub, hashToken } from "../server/device.js";
+import { makeDeviceHub, hashToken, viewerOf } from "../server/device.js";
 import { rawEmail } from "../server/mime.js";
 import { runScript } from "../server/sandbox.js";
 import { useEngineVariant } from "../server/isolate.js";
@@ -22,13 +22,13 @@ const enc = new TextEncoder();
 const SESSION = "jassi_s", OAUTH = "jassi_o", INVITE = "jassi_inv";
 const DAY = 86400e3;
 
-function sse(bus, onClose) {
+function sse(bus, onClose, viewer = {}) {
   const { readable, writable } = new TransformStream();
   const w = writable.getWriter();
   let off = () => {}, ping = 0, closed = false;
   const close = () => { if (closed) return; closed = true; off(); clearInterval(ping); onClose?.(); };
   const send = m => { w.write(enc.encode(m)).catch(close); };
-  off = bus.add({ send });
+  off = bus.add({ send, ...viewer });
   send(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
   ping = setInterval(() => send(": ping\n\n"), 10000);
   return new Response(readable, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
@@ -192,7 +192,7 @@ export class JassiHub extends DurableObject {
       this.r.save();
       return json({ ok: true });
     }
-    if (url.pathname === "/api/events") return sse(this.r.bus);
+    if (url.pathname === "/api/events") return sse(this.r.bus, null, viewerOf(url.searchParams.get("device"), url.searchParams.get("page")));
     const headers = Object.fromEntries(request.headers);
     const r = await api(request.method, url.pathname, request.method === "POST" ? await request.text() : "", headers, url.searchParams);
     if (!r) return json({ error: "not found" }, 404);

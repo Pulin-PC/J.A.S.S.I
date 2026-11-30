@@ -3,7 +3,7 @@
 // safety guard), and its answer comes back here. No API key anywhere.
 //   Local (Node):  rt.brainLink  -> the bridge connected to this server
 //   Cloudflare:    rt.brainAsk   -> the shared brain router (one bridge serves every signed-in user, each in their own Claude process)
-import { hereDevice, herePlatform } from "./device.js";
+import { hereDevice, herePlatform, hereScope } from "./device.js";
 import { rt, TZ } from "./runtime.js";
 
 const waiting = new Map();
@@ -32,7 +32,18 @@ export async function ask(text) {
   if (q) return { say: q, brain: "quick" };
   if (!(await brainInfo()).on) return { say: "My thinking brain is offline right now. Direct commands still work.", brain: "off" };
   const id = "q" + (++seq) + "_" + Date.now().toString(36);
-  rt.brainCtx = { id, tainted: false, from: hereDevice(), platform: herePlatform() };   // tainted once the brain reads outside content; from = the device asked on
+  // One question at a time per person: the brain's tool calls carry no question id, so while a question is open its
+  // device and page are the only ones they can reach. A second question waits for the first (the brain works them
+  // one by one anyway), so one device's question never runs as another's.
+  const ctx = { id, tainted: false, from: hereDevice(), platform: herePlatform(), page: hereScope().page };   // tainted once the brain reads outside content
+  const before = rt.brainTurn || Promise.resolve();
+  let done;
+  rt.brainTurn = new Promise(r => { done = r; });
+  await before;
+  rt.brainCtx = ctx;
+  try { return await askNow(id, text); } finally { if (rt.brainCtx === ctx) rt.brainCtx = null; done(); }
+}
+async function askNow(id, text) {
   rt.bus.emit("thinking", { id });
   if (rt.brainAsk) {
     const r = await rt.brainAsk({ id, text, now: Date.now() });
