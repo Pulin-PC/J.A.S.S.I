@@ -8,11 +8,25 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // A request from a paired app (the Mac, the phone) says which device it is. While that request runs, and while the
 // brain works on it, every step, every app and every on-device connection is that device's only: asking on the Mac
 // never reaches the phone, even on the same account. A plain browser (no device) can use any device, as before.
+// Without a device id (a plain browser, or a page from before ids were sent), the kind of computer or phone the
+// request came from (its user agent) decides instead: asked from a Mac, only Macs; from Android, only Android.
 const here = new AsyncLocalStorage();
-export const withDevice = (id, fn) => here.run(String(id || ""), fn);
+export const withDevice = (id, fn, platform = "") => here.run({ id: String(id || ""), platform: String(platform || "") }, fn);
 export function hereDevice() {
-  const id = here.getStore() || "";
+  const id = here.getStore()?.id || "";
   return id && rt.state?.devices?.[id] ? id : "";
+}
+export function herePlatform() {
+  const id = hereDevice();
+  return id ? rt.state.devices[id].platform : here.getStore()?.platform || "";
+}
+export function platformOf(userAgent = "") {
+  const ua = String(userAgent);
+  if (/Android/i.test(ua)) return "android";
+  if (/iPhone|iPad|iPod/i.test(ua)) return "ios";
+  if (/Windows/i.test(ua)) return "windows";
+  if (/Macintosh|Mac OS X/i.test(ua)) return "macos";
+  return "";
 }
 
 const enc = new TextEncoder();
@@ -61,10 +75,11 @@ export function listDevices() {
 function onlineDevice(platform = "", device = "") {
   const hub = rt.deviceHub;
   let best = null;
-  const only = hereDevice();
+  const only = hereDevice(), kind = herePlatform();
   if (only && device && device !== only) return null;    // another device: never from here
   for (const d of Object.values(rt.state.devices || {})) {
     if (only && d.id !== only) continue;
+    if (kind && d.platform !== kind) continue;            // asked from a Mac: Macs only
     if (device && d.id !== device) continue;             // a local app lives on one device
     if (platform && d.platform !== platform) continue;
     const at = hub.seen.get(d.id) || 0;
@@ -141,11 +156,12 @@ export function scanKey(deviceId, platform) {
 export function saveScan(key, scan) { scans()[key] = { ...scan, key }; return scans()[key]; }
 // The app lists J.A.S.S.I may act on right now: this device's only, when the request came from a device.
 export function routeScans() {
-  const all = Object.values(scans()), only = hereDevice();
-  if (!only) return all;
-  const p = rt.state.devices[only].platform;
-  const mine = all.filter(sc => sc.key === only);
-  return mine.length ? mine : all.filter(sc => sc.key === "p:" + p);
+  const all = Object.values(scans()), only = hereDevice(), kind = herePlatform();
+  if (only) {
+    const mine = all.filter(sc => sc.key === only);
+    return mine.length ? mine : all.filter(sc => sc.key === "p:" + kind);
+  }
+  return kind ? all.filter(sc => sc.platform === kind) : all;
 }
 // Every app on every device (or on this device only), newest scan first (the same app on two devices counts once).
 export function allScanned() {

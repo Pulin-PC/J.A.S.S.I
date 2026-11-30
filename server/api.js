@@ -1,6 +1,6 @@
 // Host-neutral API routes (Node server and Cloudflare Durable Object both use this).
 // Live streams (/api/events, /api/brain/listen) and static files are handled by each host.
-import { withDevice } from "./device.js";
+import { withDevice, platformOf } from "./device.js";
 import { rt, freshState } from "./runtime.js";
 import { call, stepToCall, TOOLS } from "./tools.js";
 import { buildScript, runPlan } from "./codemode.js";
@@ -51,8 +51,10 @@ function ics(id) {
 export async function api(method, path, bodyText, headers = {}, query = null) {
   // A paired app says which device it is: everything this request does stays on that device (device.js, withDevice).
   // The brain's own tool calls (/mcp) stay on the device the question was asked on.
-  const from = path === "/mcp" ? rt.brainCtx?.from : headers?.["x-jassi-device"];
-  return withDevice(String(from || "").slice(0, 40), () => route(method, path, bodyText, headers, query));
+  const brain = path === "/mcp";
+  const from = brain ? rt.brainCtx?.from : headers?.["x-here-device"];
+  const kind = brain ? rt.brainCtx?.platform : platformOf(headers?.["user-agent"]);
+  return withDevice(String(from || "").slice(0, 40), () => route(method, path, bodyText, headers, query), kind);
 }
 async function route(method, path, bodyText, headers = {}, query = null) {
   if (path === "/mcp") return mcpRespond(method, bodyText, headers);

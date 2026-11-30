@@ -277,6 +277,14 @@ test("this device only: asked on the Mac, nothing ever goes to the phone (same a
     assert.equal(r.ok, true, r.say);
     assert.ok(seen[mac.id].includes("chat_send"));
     assert.deepEqual(seen[droid.id], []);                                                        // the phone was never asked anything
+    // A plain browser on the Mac (no device id, only its user agent): still Macs only.
+    const { platformOf } = await import("../server/device.js");
+    const macUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+    assert.equal(platformOf(macUA), "macos");
+    assert.equal(platformOf("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36"), "android");
+    assert.equal(withDevice("", () => phoneApp("whatsapp"), "macos").target.device, mac.id);
+    const b = await withDevice("", () => call("send_message", { to: "Aditi Sinha", text: "Test", via: "whatsapp" }, { origin: "you" }), "macos");
+    assert.equal(b.ok, true, b.say); assert.deepEqual(seen[droid.id], []);
     // A step aimed at the phone from the Mac is refused outright.
     const { deviceOp } = await import("../server/device.js");
     const x = await withDevice(mac.id, () => deviceOp("screen_read", {}, 500, { device: droid.id }));

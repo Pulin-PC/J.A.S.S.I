@@ -12,7 +12,7 @@ const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
 const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
 // From a paired app, every request says which device it is: what you ask on the Mac then stays on the Mac.
 const hereId = () => (window.jassiNative ? LS.get("jassi.device." + (S?.me?.email || "local")) || "" : "");
-const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-turn": turnId(), ...(hereId() ? { "x-jassi-device": hereId() } : {}) }, body: JSON.stringify(body || {}) }).then(r => r.json());
+const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-turn": turnId(), ...(hereId() ? { "x-here-device": hereId() } : {}) }, body: JSON.stringify(body || {}) }).then(r => r.json());
 const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 let S = null;                 // server snapshot

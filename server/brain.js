@@ -3,7 +3,7 @@
 // safety guard), and its answer comes back here. No API key anywhere.
 //   Local (Node):  rt.brainLink  -> the bridge connected to this server
 //   Cloudflare:    rt.brainAsk   -> the shared brain router (one bridge serves every signed-in user, each in their own Claude process)
-import { hereDevice } from "./device.js";
+import { hereDevice, herePlatform } from "./device.js";
 import { rt, TZ } from "./runtime.js";
 
 const waiting = new Map();
@@ -32,7 +32,7 @@ export async function ask(text) {
   if (q) return { say: q, brain: "quick" };
   if (!(await brainInfo()).on) return { say: "My thinking brain is offline right now. Direct commands still work.", brain: "off" };
   const id = "q" + (++seq) + "_" + Date.now().toString(36);
-  rt.brainCtx = { id, tainted: false, from: hereDevice() };   // tainted once the brain reads outside content; from = the device asked on
+  rt.brainCtx = { id, tainted: false, from: hereDevice(), platform: herePlatform() };   // tainted once the brain reads outside content; from = the device asked on
   rt.bus.emit("thinking", { id });
   if (rt.brainAsk) {
     const r = await rt.brainAsk({ id, text, now: Date.now() });
