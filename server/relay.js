@@ -39,7 +39,8 @@ function viewerFor(device, page) {
 }
 export async function eventsPoll(query) {
   const w = viewerFor(query.get("device"), query.get("page"));
-  const cursor = Number(query.get("cursor")) || 0, wait = Math.max(0, Math.min(90, Number(query.get("wait")) || 25)) * 1000;
+  const cursor = Number(query.get("cursor")) || 0, asked = query.get("wait");
+  const wait = Math.max(0, Math.min(90, asked === null || asked === "" || !Number.isFinite(Number(asked)) ? 25 : Number(asked))) * 1000;
   const fresh = () => w.queue.filter(e => e.n > cursor);
   if (!fresh().length && wait) await new Promise(resolve => {
     const t = setTimeout(done, wait);
@@ -55,7 +56,7 @@ export async function runCall(request, api) {
   try {
     const method = String(request?.method || "GET").toUpperCase();
     const url = new URL(String(request?.path || ""), "http://relay.local");
-    if (!url.pathname.startsWith("/api/") || !["GET", "POST"].includes(method) || BLOCKED.some(b => b.test(url.pathname)))
+    if (!String(request?.path || "").startsWith("/api/") || !url.pathname.startsWith("/api/") || !["GET", "POST"].includes(method) || BLOCKED.some(b => b.test(url.pathname)))
       return { status: 403, type: "application/json", body: '{"error":"forbidden"}' };
     const headers = {};
     for (const [k, v] of Object.entries(request.headers && typeof request.headers === "object" ? request.headers : {}))
@@ -98,9 +99,13 @@ export function makeRelay({ account, api, me, WebSocketImpl = globalThis.WebSock
   async function heartbeat() {
     if (!on || !account.signedIn) return;
     try {
-      await account.db("devices?on_conflict=user_id,id", { method: "POST", headers: { prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ id: me.id, kind: "computer", platform: me.platform, name: me.name, last_seen: new Date().toISOString() }) });
-    } catch {}
+      const now = new Date().toISOString();
+      // Already registered: just say "still here". First time: add this computer to the person's devices.
+      const r = await account.db(`devices?id=eq.${encodeURIComponent(me.id)}&select=id`, { method: "PATCH", headers: { prefer: "return=representation" }, body: JSON.stringify({ name: me.name, last_seen: now }) });
+      if (r.ok && (await r.json()).length) return;
+      const made = await account.db("devices", { method: "POST", headers: { prefer: "return=minimal" }, body: JSON.stringify({ id: me.id, kind: "computer", platform: me.platform, name: me.name, last_seen: now }) });
+      if (!made.ok) log("relay: couldn't register this computer (" + made.status + ")");
+    } catch (e) { log("relay: " + e.message); }
   }
 
   async function connect() {
