@@ -22,8 +22,8 @@ android {
         applicationId = "app.jassi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.5.0"
+        versionCode = 15
+        versionName = "0.5.1"
     }
     buildFeatures { buildConfig = true }
     // Releases must always be signed with the SAME key, or installed apps refuse the update (Updater.kt checks it,
