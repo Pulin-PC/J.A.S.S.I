@@ -154,13 +154,14 @@ Mac releases are signed with the project's own certificate (`dev/release-signing
 2. Put it in `bundle.windows` in `tauri.conf.json` (`certificateThumbprint`, `digestAlgorithm`, `timestampUrl`) and run `cargo tauri build` **on a Windows PC**. That makes the installer, which also registers `jassi://` links.
 3. Test on a real PC first: see the next section.
 
-**Node.js inside the app (release workflow, not done yet)**
+**Node.js inside the app (release workflow)**
 
-Until this is done a release only works on computers that already have Node.js 20+. Before `tauri build`, the workflow must run `npm ci` in the repository root and put the official Node.js program (nodejs.org, an LTS version, checksum checked against its `SHASUMS256.txt`) where the build picks it up:
+`.github/workflows/desktop-release.yml` (branch `release-own-computer`, run with `-f branch=own-computer-desktop`) does this before `tauri build`: `npm ci` in the repository root, then the official Node.js LTS (`NODE_VERSION` there, now 26.13.1, each download checked against a pinned SHA-256 and nodejs.org's `SHASUMS256.txt`):
 
-- **macOS** (the release is a universal app, so Node.js must be too): download `node-v<version>-darwin-arm64.tar.gz` and `node-v<version>-darwin-x64.tar.gz`, then `lipo -create -output apps/desktop/resources/node/node <arm64>/bin/node <x64>/bin/node` and `chmod +x` it. Do not sign it again: each half keeps Node.js's own signature and the permission it needs to run JavaScript fast. Tauri leaves programs in `resources/` as they are, and the release check (`codesign --verify --strict --deep`) accepts them. Signing it with our certificate without those permissions would make it crash at start.
-- **Windows**: download `node-v<version>-win-x64.zip` and copy its `node.exe` to `apps/desktop/resources/node/node.exe`.
-- Expect the download to grow by roughly the size of Node.js (about 100 MB for each Mac half, a little less on Windows).
+- **macOS**: the arm64 and x64 downloads joined with `lipo -create` into `apps/desktop/resources/node/node`, then signed with the release certificate keeping Node.js's own entitlements and flags (`codesign --force --preserve-metadata=entitlements,flags`): its JavaScript engine needs `allow-jit` and friends under the hardened runtime, and would crash at start without them. The workflow runs both halves, checks the signer, and runs the copy inside the finished app. Node.js 26 needs macOS 13.5 or newer; on older Macs the app falls back to a Node.js installed on the computer.
+- **Windows**: `node.exe` from the win-x64 zip into `apps/desktop/resources/node/node.exe`.
+- `tauri.conf.json` ships all of `resources/**/*`. The download grows by about 90 MB on the Mac (dmg) and 27 MB on Windows (installer).
+- With `-f dry_run=true` it builds and checks everything and keeps the installers as workflow artifacts, publishing nothing.
 
 **Both**
 - Pick the final app id (`identifier` in `tauri.conf.json`, now `app.jassi.desktop`) before the first public release. Changing it later makes the system treat it as a new app (permissions and saved pairing start over).
