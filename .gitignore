@@ -7,3 +7,5 @@ data/diary/
 .dev.vars
 data/log/
 data/google.json
+data/account.json
+data/computer.json

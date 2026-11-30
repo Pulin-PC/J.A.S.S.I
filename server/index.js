@@ -44,6 +44,24 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   rt.google = google.api;
 }
 
+// Your J.A.S.S.I account and the relay: signing in here is what lets your phone reach this computer from anywhere
+// (server/account.js, server/relay.js). J.A.S.S.I on this computer works the same without it.
+const { makeAccount } = await import("./account.js");
+const { makeRelay, eventsPoll } = await import("./relay.js");
+const computer = (() => {   // this computer as one of your devices: an id made once and kept
+  const file = path.join(DATA, "computer.json");
+  try { const c = JSON.parse(fs.readFileSync(file, "utf8")); if (/^dev_[A-Za-z0-9_-]{4,40}$/.test(c.id)) return c; } catch {}
+  const c = { id: "dev_" + crypto.randomBytes(9).toString("base64url") };
+  fs.writeFileSync(file, JSON.stringify(c), { mode: 0o600 });
+  return c;
+})();
+let relay = null;
+const account = makeAccount({ file: path.join(DATA, "account.json"), redirect: `http://localhost:${PORT}/auth/account/callback`, home: rt.origin + "/",
+  onChange: () => { account.signedIn ? relay?.start() : relay?.stop(); rt.bus.emit("brain", {}); } });
+relay = makeRelay({ account, api, log: m => console.log("  [relay]", m),
+  me: { id: computer.id, platform: process.platform === "win32" ? "windows" : "macos", name: (process.env.JASSI_COMPUTER_NAME || (await import("node:os")).hostname()).replace(/\.local$/, "").slice(0, 60) } });
+const accountInfo = () => ({ signedIn: account.signedIn, user: account.user, relay: { on: relay.on, live: relay.live }, computer: computer.id });
+
 // The same page rules the hosted site sent: only our own scripts, no framing, no sniffing.
 const SECURITY_HEADERS = {
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
@@ -89,6 +107,14 @@ const server = http.createServer(async (req, res) => {
       await stream(req, res, brainBus, { at: Date.now() });
       return rt.bus.emit("brain", { on: brainBus.size > 0 });
     }
+    // Your account: sign in through the browser on this computer, see who is signed in, sign out.
+    if (req.method === "GET" && LOOPBACK.has(url.hostname)) {
+      if (url.pathname === "/auth/account/start") return send(await account.start(url.searchParams));
+      if (url.pathname === "/auth/account/callback") return send(await account.callback(url.searchParams));
+    }
+    if (url.pathname === "/api/account") return json(200, accountInfo());
+    if (url.pathname === "/api/account/signout" && req.method === "POST") { await account.signOut(); return json(200, accountInfo()); }
+    if (url.pathname === "/api/events/poll") return send(await eventsPoll(url.searchParams));
     if (url.pathname === "/api/google/disconnect" && req.method === "POST") {
       let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
       return json(200, google ? await google.disconnect(b.which) : { ok: true });
@@ -116,6 +142,8 @@ server.listen(PORT, HOST, () => {
   console.log(`\n  J.A.S.S.I is running →  ${local}`);
   console.log(`  MCP endpoint          →  ${local}/mcp`);
   console.log(`  Diary                 →  ${rt.diaryLabel}`);
+  console.log(`  Phone link            →  ${account.signedIn ? "on · signed in as " + account.user.email : "off (sign in under Settings to reach this computer from your phone)"}`);
+  if (account.signedIn) relay.start();
   if (process.env.JASSI_BRAIN === "off") return console.log("  Brain                 →  off (JASSI_BRAIN=off)\n");
   console.log("  Brain                 →  starting Claude Code…\n");
   // Same idea as the JARVIS dashboard: one warm Claude Code process is the brain.
