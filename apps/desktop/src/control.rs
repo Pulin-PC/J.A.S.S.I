@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use url::Url;
 
 pub fn handles(op: &str) -> bool {
-    matches!(op, "open_url" | "media" | "volume" | "play_search" | "device" | "call" | "sms")
+    matches!(op, "open_url" | "media" | "volume" | "play_search" | "device" | "call" | "sms" | "contacts")
 }
 
 pub fn run(op: &str, args: &Value) -> Result<Value, String> {
@@ -35,6 +35,15 @@ pub fn run(op: &str, args: &Value) -> Result<Value, String> {
             let number = number(&s("number"))?;
             let how = platform::call_number(&number).map_err(String::from)?;
             Ok(json!({ "done": true, "how": how }))
+        }
+        // The numbers saved under a name in this computer's contacts: only those, for this one request, never stored.
+        "contacts" => {
+            let name = s("name");
+            if name.is_empty() || name.chars().count() > 80 {
+                return Err("bad_args".into());
+            }
+            let matches = platform::find_contacts(&name).map_err(String::from)?;
+            Ok(json!({ "matches": matches }))
         }
         "sms" => {
             let (number, text) = (number(&s("number"))?, args.get("text").and_then(|v| v.as_str()).unwrap_or(""));

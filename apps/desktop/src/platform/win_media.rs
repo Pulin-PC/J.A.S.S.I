@@ -139,6 +139,11 @@ pub fn call_number(number: &str) -> Res<&'static str> {
     open_link(&format!("tel:{number}")).map(|_| "dial")
 }
 
+/// Windows gives a desktop app like this one no way into the People contacts: the server asks for the number instead.
+pub fn find_contacts(_name: &str) -> Res<Vec<serde_json::Value>> {
+    Err("unsupported")
+}
+
 /// Windows has no way for an app to send a text by itself.
 pub fn send_sms(_number: &str, _text: &str) -> Res<()> {
     Err("unsupported")

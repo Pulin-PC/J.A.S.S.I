@@ -119,6 +119,63 @@ pub fn call_number(number: &str) -> Res<&'static str> {
     open_link(&format!("tel:{number}")).map(|_| "dial")
 }
 
+/// People in Contacts whose name matches, with their phone numbers (at most 12). The first time, macOS asks the user
+/// to allow it. Nothing is kept.
+pub fn find_contacts(name: &str) -> Res<Vec<serde_json::Value>> {
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::{Bool, ProtocolObject};
+    use objc2_contacts::*;
+    use objc2_foundation::{NSArray, NSError, NSString};
+
+    autoreleasepool(|_| unsafe {
+        let store = CNContactStore::new();
+        let status = CNContactStore::authorizationStatusForEntityType(CNEntityType::Contacts);
+        if status == CNAuthorizationStatus::NotDetermined {
+            // Shows macOS's own question, and waits for the answer a little less than the server waits for us.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let done = block2::RcBlock::new(move |granted: Bool, _: *mut NSError| {
+                let _ = tx.send(granted.as_bool());
+            });
+            store.requestAccessForEntityType_completionHandler(CNEntityType::Contacts, &done);
+            if !rx.recv_timeout(std::time::Duration::from_secs(6)).unwrap_or(false) {
+                return Err("contacts_permission");
+            }
+        } else if status == CNAuthorizationStatus::Denied || status == CNAuthorizationStatus::Restricted {
+            let _ = open_link("x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts");
+            return Err("contacts_permission");
+        }
+        let keys: [&ProtocolObject<dyn CNKeyDescriptor>; 4] = [
+            ProtocolObject::from_ref(CNContactGivenNameKey),
+            ProtocolObject::from_ref(CNContactFamilyNameKey),
+            ProtocolObject::from_ref(CNContactNicknameKey),
+            ProtocolObject::from_ref(CNContactPhoneNumbersKey),
+        ];
+        let keys = NSArray::from_slice(&keys);
+        let wanted = CNContact::predicateForContactsMatchingName(&NSString::from_str(name));
+        let found = store.unifiedContactsMatchingPredicate_keysToFetch_error(&wanted, &keys).map_err(|_| "failed")?;
+        let mut out = Vec::new();
+        for c in found.iter().take(12) {
+            let full = format!("{} {}", c.givenName(), c.familyName()).trim().to_string();
+            // Saved only by a nickname ("Mom"): that is the name.
+            let nick = c.nickname().to_string();
+            let shown = if nick.eq_ignore_ascii_case(name) || full.is_empty() { nick } else { full };
+            let numbers: Vec<serde_json::Value> = c
+                .phoneNumbers()
+                .iter()
+                .take(12)
+                .map(|n| {
+                    let label = n.label().map(|l| l.to_string().to_lowercase()).unwrap_or_default();
+                    serde_json::json!({ "number": n.value().stringValue().to_string(), "label": label })
+                })
+                .collect();
+            if !shown.is_empty() && !numbers.is_empty() {
+                out.push(serde_json::json!({ "name": shown, "numbers": numbers }));
+            }
+        }
+        Ok(out)
+    })
+}
+
 /// A text through Messages (SMS through the linked iPhone when it can, iMessage otherwise). The words go in as an
 /// argument, never inside the script, so nothing in a message can change what the script does.
 pub fn send_sms(number: &str, text: &str) -> Res<()> {

@@ -643,6 +643,12 @@ pub struct ChatOut {
     pub sent: bool,
     pub options: Vec<String>,
 }
+/// What `chat_call` found: the chat it rang, or the names to choose from.
+pub struct CallOut {
+    pub chat: String,
+    pub calling: bool,
+    pub options: Vec<String>,
+}
 
 const WHATSAPP_BUNDLES: [&str; 2] = ["net.whatsapp.WhatsApp", "desktop.WhatsApp"];
 
@@ -733,14 +739,17 @@ fn above(el: &Ax, up: usize) -> Option<Ax> {
     Some(at)
 }
 
-pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBool) -> Res<ChatOut> {
+/// The chat with a name, opened: its window and the name its header shows. Or, with more than one such chat, their names.
+enum Opened {
+    Chat { app: Ax, win: Ax, chat: String },
+    Several(Vec<String>),
+}
+
+fn open_chat(to: &str, cancel: &AtomicBool) -> Res<Opened> {
     let t0 = Instant::now();
     let lap = |what: &str| if cfg!(test) { eprintln!("  {what}: {} ms", t0.elapsed().as_millis()) };
-    if app != "whatsapp" {
-        return Err("unsupported");
-    }
     let want = plain(to);
-    if want.is_empty() || text.trim().is_empty() {
+    if want.is_empty() {
         return Err("bad_args");
     }
     // WhatsApp forward (launched if it isn't running). macOS's own "front app" (NSWorkspace) decides: the
@@ -816,7 +825,7 @@ pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBoo
                 press_code(53, Mods::default())?;
                 let mut options: Vec<String> = if exact.len() > 1 { exact } else { starts }.into_iter().map(|n| n.trim().to_string()).collect();
                 options.dedup();
-                return Ok(ChatOut { chat: String::new(), sent: false, options });
+                return Ok(Opened::Several(options));
             }
         };
         let rows = match &list { Some(l) => every(l, "ChatListSearchView_ChatResult"), None => every(&win, "ChatListSearchView_ChatResult") };
@@ -831,6 +840,22 @@ pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBoo
     }
 
     lap("chat open");
+    Ok(Opened::Chat { app: app_el, win, chat })
+}
+
+pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBool) -> Res<ChatOut> {
+    let t0 = Instant::now();
+    let lap = |what: &str| if cfg!(test) { eprintln!("  {what}: {} ms", t0.elapsed().as_millis()) };
+    if app != "whatsapp" {
+        return Err("unsupported");
+    }
+    if text.trim().is_empty() {
+        return Err("bad_args");
+    }
+    let (win, chat) = match open_chat(to, cancel)? {
+        Opened::Chat { win, chat, .. } => (win, chat),
+        Opened::Several(options) => return Ok(ChatOut { chat: String::new(), sent: false, options }),
+    };
     // The chat with that exact name is open. The box must be empty (never wipe a draft) or already hold these words.
     let boxed = until(1500, cancel, || chat_part(&win, "ChatBar_ComposerTextView"))?.ok_or("no_field")?;
     let had = text_of(&boxed, "AXValue");
@@ -858,10 +883,55 @@ pub fn chat_send(app: &str, to: &str, text: &str, send: bool, cancel: &AtomicBoo
     Ok(ChatOut { chat: name, sent, options: Vec::new() })
 }
 
+/// A WhatsApp call by chat name (the server asks the user first): open that chat as for a message, check the call
+/// button is that chat's own, press it, and wait for the call to show.
+pub fn chat_call(app: &str, to: &str, video: bool, cancel: &AtomicBool) -> Res<CallOut> {
+    if app != "whatsapp" {
+        return Err("unsupported");
+    }
+    let (app_el, win, chat) = match open_chat(to, cancel)? {
+        Opened::Chat { app, win, chat } => (app, win, chat),
+        Opened::Several(options) => return Ok(CallOut { chat: String::new(), calling: false, options }),
+    };
+    let id = if video { "NavigationBar_VideoCallButton" } else { "NavigationBar_CallButton" };
+    let button = until(1500, cancel, || chat_part(&win, id))?.ok_or("unsupported")?;
+    // The header must still say that name, and the button ("Start voice call with …") must be for it.
+    if header(&win) != chat || !plain(&text_of(&button, "AXDescription")).ends_with(&chat) {
+        return Err("stale");
+    }
+    let name = chat_part(&win, "NavigationBar_HeaderViewButton").map(|h| text_of(&h, "AXDescription").replace(|c: char| matches!(c, '\u{200b}'..='\u{200f}'), "").trim().to_string()).unwrap_or(chat);
+    let windows = || children(&attr(app_el.0, "AXWindows")).len();
+    let before = windows();
+    if !perform(&button, "AXPress") {
+        return Err("not_clickable");
+    }
+    // WhatsApp shows a call in a window of its own.
+    let calling = until(3000, cancel, || Some(()).filter(|_| windows() > before))?.is_some();
+    Ok(CallOut { chat: name, calling, options: Vec::new() })
+}
+
 #[cfg(test)]
 mod chat_tests {
     // Needs WhatsApp Desktop and Accessibility for the terminal. Fills the box of the chat named in JASSI_CHAT and
     // does NOT press Return:  JASSI_CHAT="@you" cargo test chat_send_dry -- --ignored --nocapture
+    // Opens the chat named in JASSI_CHAT and checks both call buttons are there for it. Presses neither.
+    #[test]
+    #[ignore]
+    fn chat_call_buttons() {
+        use super::*;
+        let to = std::env::var("JASSI_CHAT").expect("JASSI_CHAT");
+        match open_chat(&to, &AtomicBool::new(false)).expect("chat") {
+            Opened::Chat { win, chat, .. } => {
+                for id in ["NavigationBar_CallButton", "NavigationBar_VideoCallButton"] {
+                    let b = chat_part(&win, id).expect(id);
+                    assert!(plain(&text_of(&b, "AXDescription")).ends_with(&chat), "{id}");
+                    println!("{id}: found for this chat");
+                }
+            }
+            Opened::Several(options) => println!("several: {options:?}"),
+        }
+    }
+
     #[test]
     #[ignore]
     fn chat_send_dry() {
@@ -924,3 +994,4 @@ mod chat_send_real {
         }
     }
 }
+

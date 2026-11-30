@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSContactsUsageDescription</key>
+	<string>J.A.S.S.I looks up the number of the person you ask it to call or text.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>J.A.S.S.I works apps you turn on (like Keynote or Music) directly, only when you ask.</string>
 	<key>NSMicrophoneUsageDescription</key>

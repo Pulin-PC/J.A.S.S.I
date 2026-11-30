@@ -613,6 +613,16 @@ pub fn chat_send(_app: &str, _to: &str, _text: &str, _send: bool, _cancel: &Atom
     Err("unsupported")
 }
 
+/// WhatsApp calls on Windows are done by the server, one screen step at a time (`unsupported` asks it to).
+pub struct CallOut {
+    pub chat: String,
+    pub calling: bool,
+    pub options: Vec<String>,
+}
+pub fn chat_call(_app: &str, _to: &str, _video: bool, _cancel: &AtomicBool) -> Res<CallOut> {
+    Err("unsupported")
+}
+
 pub fn chat_clear(_app: &str, _to: &str, _text: &str) -> Res<bool> {
     Err("unsupported")
 }

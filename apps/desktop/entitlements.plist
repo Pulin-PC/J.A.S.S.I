@@ -10,5 +10,8 @@
 	     dictionary (src/local.rs). With the hardened runtime, macOS refuses Apple Events without this line. -->
 	<key>com.apple.security.automation.apple-events</key>
 	<true/>
+	<!-- "Call Mom": macOS only lets a hardened app ask for Contacts with this line. -->
+	<key>com.apple.security.personal-information.addressbook</key>
+	<true/>
 </dict>
 </plist>
