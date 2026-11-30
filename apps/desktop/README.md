@@ -1,6 +1,13 @@
 # J.A.S.S.I for macOS and Windows
 
-One Tauri 2 project. It is a thin shell around the same web app everyone else uses: one window that loads the J.A.S.S.I site, plus the things a browser can't do (see the list of apps on this computer, read and act in other apps, sign in through the default browser, Touch ID / Windows Hello, voice, alerts). The full interface is [docs/native-contract.md](../../docs/native-contract.md). Nothing in `server/`, `worker/`, `public/` or `brain/` is touched or copied.
+One Tauri 2 project. The app runs J.A.S.S.I on the computer itself: it starts J.A.S.S.I's own server (`server/`, plain Node.js) in the background, shows its pages in one window, and adds the things a browser can't do (see the list of apps on this computer, read and act in other apps, Touch ID / Windows Hello, voice, alerts). No hosted site is involved. The full interface is [docs/native-contract.md](../../docs/native-contract.md). Nothing in `server/`, `worker/`, `public/` or `brain/` is edited here: the build copies them into the app as they are.
+
+## The server inside the app
+
+- **What ships.** Every build copies `server/`, `public/`, `brain/`, `data/demo.json`, `package.json` and the packages the server needs from `node_modules/` into `apps/desktop/resources/app/` (`build.rs` does it; the folder is not in git), and Tauri puts `resources/` inside the app. So run `npm ci` in the repository root once before building. A release build refuses to build without those packages; a dev build only warns.
+- **Node.js.** The app looks for Node.js 20 or newer in this order: `resources/node/node` (`node.exe` on Windows) inside the app, `/opt/homebrew/bin/node`, `/usr/local/bin/node`, then the `PATH` (Windows: `Program Files\nodejs`, then the `PATH`). If there is none, the start screen says "J.A.S.S.I needs Node.js." and opens by itself once Node.js is installed. Local builds use the Node.js already on the computer. To ship one inside the app, put it in `apps/desktop/resources/node/` before building (see "Release to-do"); it is never added to git.
+- **Starting.** The app uses port 7777 if nothing else is on it, else the port it used last time, else a free one, and starts `node server/index.js` with `PORT`, `HOST=127.0.0.1` (this computer only, never the network) and `JASSI_DATA` set to `data/` in the app's own data folder (macOS: `~/Library/Application Support/app.jassi.desktop/`). When `/api/state` answers, the window loads `http://localhost:<port>`. What the server and the brain print goes to `server.log` in that folder.
+- **Stopping.** If the server stops, the app starts it again on the same port (waiting 2 s, doubling up to 30 s) and tells the page (`server` event). When the app quits, the server and the brain go with it; they also stop by themselves if the app is killed or crashes. Only one copy of the app runs at a time, so only one server ever works in the data folder.
 
 ## Build and run
 
@@ -22,13 +29,25 @@ Everything below runs from `apps/desktop/`. Start each terminal with this: it pu
 . dev/env.sh
 ```
 
-Run the dev build. It loads the live site:
+Once, in the repository root, fetch the two packages the server needs:
+
+```bash
+npm ci
+```
+
+Run the dev build. It starts its own server and shows it:
 
 ```bash
 cargo run
 ```
 
-Point it at a local server instead (the address `npm start` prints). `JASSI_URL` is a build setting: it must be `https`, except `http://localhost…` in dev builds.
+A dev build uses the same data folder and "only one copy" rule as the installed app. To try one next to the installed app, give it its own name for that run:
+
+```bash
+TAURI_CONFIG='{"identifier":"app.jassi.desktop.dev"}' cargo run
+```
+
+Point it at a server you started yourself instead (the address `npm start` prints); the app then starts none. `JASSI_URL` is a build setting: it must be `https`, except `http://localhost…` in dev builds.
 
 ```bash
 JASSI_URL=http://localhost:3000 cargo run
@@ -58,11 +77,12 @@ The app lands in `~/Library/Caches/jassi/desktop-target/debug/bundle/macos/J.A.S
 
 | File | What it does |
 |---|---|
-| `src/main.rs`, `src/shell.rs` | The window, which links stay inside, events to the web app, `jassi://` links, the "Can't reach J.A.S.S.I." screen, the stop shortcut |
+| `src/main.rs`, `src/shell.rs` | The window, which links stay inside, events to the web app, `jassi://` links, the start screen, the stop shortcut |
+| `src/server.rs`, `build.rs` | J.A.S.S.I's own server on this computer: finding Node.js, picking the port, starting, restarting and stopping it; copying the server files into the app at build time |
 | `src/bridge.js`, `src/bridge.rs` | `window.jassiNative`, injected before the page's scripts, answered by native commands |
 | `src/policy.rs` | Every safety rule as plain logic, with unit tests |
 | `src/channel.rs`, `src/ops.rs` | The device channel (long-poll loop with back-off) and the guard around each screen action |
-| `src/banner.rs`, `ui/` | The only two native screens: start / "Can't reach J.A.S.S.I." and the "J.A.S.S.I is working · Stop" banner |
+| `src/banner.rs`, `ui/` | The only two native screens: start ("J.A.S.S.I needs Node.js." / "J.A.S.S.I couldn't start.") and the "J.A.S.S.I is working · Stop" banner |
 | `src/store.rs` | The pairing token (a private file on Mac, Windows Credential Manager) and the locked-apps list |
 | `src/platform/macos*.rs` | macOS: Accessibility API + CGEvent, Touch ID, Apple Speech, alerts |
 | `src/platform/win*.rs` | Windows: UI Automation + SendInput, Windows Hello, Windows speech, alerts |
@@ -70,7 +90,7 @@ The app lands in `~/Library/Caches/jassi/desktop-target/debug/bundle/macos/J.A.S
 
 ## Who may call the bridge
 
-Only the main frame of a page whose origin is exactly `JASSI_URL`, in the main window. This is enforced three times: the bridge script refuses to install itself anywhere else, Tauri's access rules allow the commands for that origin only (`build.rs` + `src/shell.rs`), and every command checks the window's address again. Any other link opens in the default browser (`http`, `https`, `mailto` and `tel` links only).
+Only the main frame of a page from the app's own server, `http://localhost:<port>` with exactly the port picked for this run (or, in a development build made with `JASSI_URL`, exactly that address), in the main window. This is enforced three times: the bridge script refuses to install itself anywhere else, Tauri's access rules allow the commands for that origin only (`build.rs` + `src/shell.rs`), and every command checks the window's address again. Any other link opens in the default browser (`http`, `https`, `mailto` and `tel` links only).
 
 ## Safety rules, enforced in native code
 
@@ -81,7 +101,7 @@ Whatever the server asks:
 3. **System settings, permission prompts, sign-in prompts, installers and J.A.S.S.I's own window** are never acted on.
 4. While an action runs, an always-on-top **"J.A.S.S.I is working · Stop"** banner shows. Stop, the shortcut **Control + Option + Esc** (Ctrl + Alt + Esc on Windows), or simply clicking, scrolling or pressing a key cancels at once (only moving the pointer doesn't, so a hand resting on the trackpad never stops a message you just approved). After Stop, new actions are refused for 2 seconds so a queued one cannot slip through.
 5. One action at a time, 15 seconds at most, only while paired and allowed.
-6. HTTPS only (plain HTTP only to `localhost` in dev builds). The pairing token lives only in Windows Credential Manager, or on a Mac in a file only this user can read, and a `401` from the server forgets it.
+6. HTTPS only, except plain HTTP to the app's own server on this computer, at exactly its address and port (dev builds: any `localhost` address). The pairing token lives only in Windows Credential Manager, or on a Mac in a file only this user can read, and a `401` from the server forgets it.
 7. Nothing read from the screen is stored or logged.
 
 ## What a computer does differently from a phone
@@ -134,6 +154,14 @@ Mac releases are signed with the project's own certificate (`dev/release-signing
 2. Put it in `bundle.windows` in `tauri.conf.json` (`certificateThumbprint`, `digestAlgorithm`, `timestampUrl`) and run `cargo tauri build` **on a Windows PC**. That makes the installer, which also registers `jassi://` links.
 3. Test on a real PC first: see the next section.
 
+**Node.js inside the app (release workflow, not done yet)**
+
+Until this is done a release only works on computers that already have Node.js 20+. Before `tauri build`, the workflow must run `npm ci` in the repository root and put the official Node.js program (nodejs.org, an LTS version, checksum checked against its `SHASUMS256.txt`) where the build picks it up:
+
+- **macOS** (the release is a universal app, so Node.js must be too): download `node-v<version>-darwin-arm64.tar.gz` and `node-v<version>-darwin-x64.tar.gz`, then `lipo -create -output apps/desktop/resources/node/node <arm64>/bin/node <x64>/bin/node` and `chmod +x` it. Do not sign it again: each half keeps Node.js's own signature and the permission it needs to run JavaScript fast. Tauri leaves programs in `resources/` as they are, and the release check (`codesign --verify --strict --deep`) accepts them. Signing it with our certificate without those permissions would make it crash at start.
+- **Windows**: download `node-v<version>-win-x64.zip` and copy its `node.exe` to `apps/desktop/resources/node/node.exe`.
+- Expect the download to grow by roughly the size of Node.js (about 100 MB for each Mac half, a little less on Windows).
+
 **Both**
 - Pick the final app id (`identifier` in `tauri.conf.json`, now `app.jassi.desktop`) before the first public release. Changing it later makes the system treat it as a new app (permissions and saved pairing start over).
 - Updates: none built in. Add Tauri's updater, or ship new installers by hand.
@@ -149,6 +177,8 @@ sh dev/win-check.sh
 That check does not link, make an `.exe` or run anything. On a real PC, check at least:
 
 - it builds and the installer works; a `jassi://auth…` link reaches the running app;
+- the server starts (with `resources\node\node.exe` and with only an installed Node.js), no console window flashes up, the window loads `http://localhost:<port>`, and after quitting (and after ending `jassi.exe` in Task Manager) no `node.exe` is left behind;
+- with no Node.js at all, the start screen says "J.A.S.S.I needs Node.js.";
 - `listApps()` lists the Start menu, and the app in front is recognised by the same id (so locked apps really are locked), including Store apps;
 - `screen_read` / `screen_act` in Notepad; a password box comes back empty and cannot be typed into; Settings and the UAC prompt are refused;
 - the banner shows, and Stop, Ctrl + Alt + Esc, and a click or key press each cancel;

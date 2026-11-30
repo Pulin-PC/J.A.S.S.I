@@ -9,7 +9,7 @@ Each native app is a thin shell around the *same* web app (`public/`, served by 
 
 ## 1. Shell rules
 
-1. The window is one WebView that loads `JASSI_URL` (default `https://jassi.pulin-chaudhari.workers.dev`; a build setting can point it at the address `npm start` prints).
+1. The window is one WebView that loads `JASSI_URL` (default `https://jassi.pulin-chaudhari.workers.dev`; a build setting can point it at the address `npm start` prints). The desktop app is different: it starts J.A.S.S.I's server on the computer itself and loads that, at `http://localhost:<port>` (`apps/desktop/README.md`). There `JASSI_URL` is only a development setting.
 2. No feature, screen or wording is rebuilt natively. Same code, same UI. The only native screens are: "Can't reach J.A.S.S.I. Check your internet." with **Try again**, and the "J.A.S.S.I is working · Stop" banner.
 3. The bridge exists only for the main frame of pages whose origin equals the `JASSI_URL` origin. Every other link opens in the system browser, never in the WebView.
 4. Plain words in anything the user reads. The product name is written **J.A.S.S.I**.
@@ -53,6 +53,7 @@ Events, shell → web: `window.dispatchEvent(new CustomEvent("jassi-native", { d
 | `auth` | `url` | A `jassi://auth…` link opened the app. Queue it until the page has loaded. |
 | `ask` | `text` | Words handed in from outside the app (Siri / Shortcuts, a share sheet, a global hotkey). Queue it until the page has loaded. |
 | `stopped` | `by: "user"` | The user pressed Stop, or took over the mouse/keyboard/screen. |
+| `server` | `state`: `"down"` or `"up"` | Desktop only. The app runs J.A.S.S.I's server on the computer itself (`apps/desktop/src/server.rs`): it stopped and is being started again, or it is back. |
 | `message` | `app`, `from`, `text`, `at` | A new message from a chat J.A.S.S.I is waiting to hear back from (`messages` `watch`). |
 
 ## 3. Sign-in
