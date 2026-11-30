@@ -37,6 +37,10 @@ import org.json.JSONObject
 
 /** The whole app: one WebView showing the J.A.S.S.I site, plus the "can't reach" screen. */
 class MainActivity : FragmentActivity() {
+    companion object {
+        const val ASK_CONTACTS = "app.jassi.android.ASK_CONTACTS"
+    }
+
     lateinit var web: WebView
         private set
     lateinit var bridge: Bridge
@@ -55,6 +59,9 @@ class MainActivity : FragmentActivity() {
     }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         answered("notifications", Manifest.permission.POST_NOTIFICATIONS, granted)
+    }
+    private val askContacts = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        answered("contacts", Manifest.permission.READ_CONTACTS, granted)
     }
     private var asking: String? = null   // one Android prompt at a time
     private var askedAt = 0L
@@ -185,7 +192,11 @@ class MainActivity : FragmentActivity() {
         if (asking != null) return   // Android can only show one prompt at a time
         asking = kind
         askedAt = SystemClock.elapsedRealtime()
-        if (kind == "mic") askMic.launch(Manifest.permission.RECORD_AUDIO) else askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        when (kind) {
+            "mic" -> askMic.launch(Manifest.permission.RECORD_AUDIO)
+            "contacts" -> askContacts.launch(Manifest.permission.READ_CONTACTS)
+            else -> askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     /** A "no" that comes back at once, with no prompt shown, means Android will not ask any more: open Settings instead. */
@@ -195,7 +206,7 @@ class MainActivity : FragmentActivity() {
         val blocked = !granted && instant && !shouldShowRequestPermissionRationale(permission)
         Perms.setBlocked(this, kind, blocked)
         if (blocked) {
-            if (kind == "mic") Perms.openAppSettings(this) else Perms.openNotificationSettings(this)
+            if (kind == "notifications") Perms.openNotificationSettings(this) else Perms.openAppSettings(this)
         }
         checkPermissions()
     }
@@ -212,6 +223,11 @@ class MainActivity : FragmentActivity() {
     /** jassi://auth… → the "auth" event; words shared from another app → the "ask" event. */
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        // A call by name needed the contacts and they aren't allowed yet (Contacts.kt): Android's own question.
+        if (intent.getBooleanExtra(ASK_CONTACTS, false)) {
+            intent.removeExtra(ASK_CONTACTS)
+            ask("contacts")
+        }
         val link = intent.dataString
         if (intent.action == Intent.ACTION_VIEW && link != null && link.startsWith("jassi://auth")) {
             bridge.event(JSONObject().put("type", "auth").put("url", link))

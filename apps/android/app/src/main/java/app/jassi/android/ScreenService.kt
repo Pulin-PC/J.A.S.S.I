@@ -50,7 +50,7 @@ class ScreenService : AccessibilityService() {
 
         private const val OP_LIMIT_SECONDS = 15L
         private val KNOWN_OPS = setOf("screen_read", "screen_act", "open_app", "list_apps", "open_url", "play_search", "media", "volume",
-            "device", "call", "sms", "notifications", "notification_reply", "screenshot")
+            "device", "call", "sms", "contacts", "notifications", "notification_reply", "screenshot")
 
         /** The banner stays up this long after a step so it bridges the steps of one job; a touch in that time still counts. */
         private const val LINGER_MS = 8_000L
@@ -140,13 +140,15 @@ class ScreenService : AccessibilityService() {
             return failure("locked")
         }
         // "pause", "volume down", "open YouTube" are new commands from the user, not the next step of a job they just stopped.
-        val direct = op in setOf("media", "volume", "open_app", "open_url", "play_search", "list_apps", "device", "call", "sms", "notifications", "notification_reply")
+        val direct = op in setOf("media", "volume", "open_app", "open_url", "play_search", "list_apps", "device", "call", "sms", "contacts", "notifications", "notification_reply")
         if (!direct && SystemClock.uptimeMillis() - tookOverAt < LINGER_MS) {
             trace("$op refused: the user took over")
             tellWebStopped()
             return failure("stopped")
         }
         trace("$op start")
+        // Looking a name up in the contacts touches no screen: it runs without the banner.
+        if (op == "contacts") return execute(op, args).also { trace("$op end: ${if (it.optBoolean("ok")) "ok" else it.optString("error")}") }
         main.removeCallbacks(hideBanner)
         val shown = FutureTask { banner.show() }.also { main.post(it) }
         if (!try { shown.get(2, TimeUnit.SECONDS) } catch (_: Exception) { false }) return failure("no_banner")
@@ -227,6 +229,7 @@ class ScreenService : AccessibilityService() {
         "device" -> Device.run(this, args.optString("action"), args.optInt("value", -1))
         "call" -> Device.call(this, args.optString("number").trim())
         "sms" -> Device.sms(this, args.optString("number").trim(), args.optString("text"))
+        "contacts" -> Contacts.find(this, args.optString("name"))
         "notifications" -> Listener.list(this)
         "notification_reply" -> Listener.reply(this, args.optString("key"), args.optString("text"))
         "screenshot" -> screenshot()
