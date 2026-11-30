@@ -1007,7 +1007,8 @@ async function ensurePaired() {
   if (have && online(S.devices)) return;
   const known = have && (S.devices || []).some(d => d.id === have);
   // Without screen control the phone never "checks in": that's normal, so its pairing (and its reminders) stay.
-  if (known && (await native.permissions().catch(() => null))?.screen !== "granted") return;
+  // A Mac or Windows PC checks in without any permission (music, volume, links need none), so offline there means unpaired.
+  if (known && native.platform === "android" && (await native.permissions().catch(() => null))?.screen !== "granted") return;
   if (known) {
     await new Promise(r => setTimeout(r, 4000));
     const st = await fetch("/api/state", { headers: hereHeaders() }).then(r => r.json()).catch(() => null);
