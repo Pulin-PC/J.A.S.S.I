@@ -12,6 +12,7 @@ mod local;
 mod ops;
 mod platform;
 mod policy;
+mod server;
 mod shell;
 mod store;
 mod update;
@@ -23,12 +24,12 @@ fn main() {
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_notification::init());
     let app = builder
-        // A second launch (for example Windows opening a jassi:// link) hands over to the running app.
+        // A second launch (for example Windows opening a jassi:// link) hands over to the running app,
+        // so there is only ever one server working in this person's data folder.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| shell::bring_to_front(app)))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Updates::default())
-        .manage(shell::Shell::new(config::jassi_url()))
         .invoke_handler(tauri::generate_handler![
             bridge::shell_connect,
             bridge::banner_stop,
@@ -57,6 +58,17 @@ fn main() {
             bubble::bubble_dismiss,
         ])
         .setup(|app| {
+            // The window shows J.A.S.S.I's own server on this computer, on a port picked now and kept for this
+            // run. A development build may be pointed at another server instead (JASSI_URL, src/config.rs).
+            match config::override_url() {
+                Some(other) => drop(app.manage(shell::Shell::new(other, false))),
+                None => {
+                    let own = server::Server::new(server::choose_port(app.handle()));
+                    app.manage(shell::Shell::new(own.origin(), true));
+                    app.manage(own);
+                    server::start(app.handle());
+                }
+            }
             update::start(app.handle());
             shell::setup(app)
         })
@@ -78,10 +90,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("J.A.S.S.I could not start");
 
-    app.run(|_app, _event| {
+    app.run(|app, event| match event {
+        tauri::RunEvent::Exit => server::stop(app),
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = _event {
-            shell::bring_to_front(_app);
-        }
+        tauri::RunEvent::Reopen { .. } => shell::bring_to_front(app),
+        _ => {}
     });
 }

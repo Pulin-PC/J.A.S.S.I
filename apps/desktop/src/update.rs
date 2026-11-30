@@ -123,7 +123,10 @@ async fn install_inner(app: &AppHandle) -> serde_json::Value {
         )
         .await;
     match res {
-        Ok(()) => app.restart(),
+        Ok(()) => {
+            crate::server::stop(app); // the new version starts its own
+            app.restart()
+        }
         // A bad signature, a broken download or a full disk: nothing was changed.
         Err(e) => {
             let bad = e.to_string().to_lowercase().contains("signature");

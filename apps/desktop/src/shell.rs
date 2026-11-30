@@ -2,6 +2,7 @@
 //! events to the web app, and `jassi://` links (docs/native-contract.md §1-§3).
 
 use crate::policy::Policy;
+use crate::server::Server;
 use crate::{banner, channel, config, ops, platform, policy, store};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicU64;
@@ -12,7 +13,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// What the bridge may call. Granted to the JASSI_URL origin only.
+/// What the bridge may call. Granted to the J.A.S.S.I origin only: the app's own server on this computer.
 const BRIDGE_COMMANDS: &[&str] = &[
     "allow-jn-page",
     "allow-jn-list-apps",
@@ -46,7 +47,11 @@ struct Page {
 }
 
 pub struct Shell {
+    /// Where J.A.S.S.I's pages come from: the app's own server on this computer (`http://localhost:<port>`),
+    /// or the `JASSI_URL` a development build was pointed at. Nothing else gets the bridge.
     pub jassi: Url,
+    /// `jassi` is the app's own server (src/server.rs).
+    local: bool,
     start_url: Mutex<Option<Url>>,
     page: Mutex<Page>,
     last_link: Mutex<Option<(String, Instant)>>,
@@ -61,9 +66,10 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(jassi: Url) -> Self {
+    pub fn new(jassi: Url, local: bool) -> Self {
         Shell {
             jassi,
+            local,
             start_url: Mutex::new(None),
             page: Mutex::new(Page::default()),
             last_link: Mutex::new(None),
@@ -72,6 +78,11 @@ impl Shell {
             channel: AtomicU64::new(0),
             control: ops::Control::default(),
         }
+    }
+
+    /// The app's own server, when that is what the window shows. Plain HTTP is allowed to it and nothing else.
+    pub fn own_server(&self) -> Option<&Url> {
+        self.local.then_some(&self.jassi)
     }
 
     /// Contract §1.3: the bridge answers only the main window while it shows a J.A.S.S.I page.
@@ -143,7 +154,11 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Secure storage can be slow to answer, so never wait for it on the main thread.
     let restore = handle.clone();
     std::thread::spawn(move || {
-        if let Some(pairing) = store::load_pairing(&restore) {
+        if let Some(mut pairing) = store::load_pairing(&restore) {
+            // The app's own server may be on another port this time. The token goes there and nowhere else.
+            if let Some(own) = restore.state::<Shell>().own_server() {
+                pairing.server = own.origin().ascii_serialization();
+            }
             resume(&restore, pairing);
         }
     });
@@ -217,22 +232,24 @@ fn reachable(url: &Url) -> bool {
     }
 }
 
-/// The start screen asks for this. `false` → it shows "Can't reach J.A.S.S.I. Check your internet."
-pub fn connect(app: &AppHandle) -> bool {
+/// The start screen asks for this. An error word → it waits (`starting`) or says why: `no_node`, `failed`
+/// (the app's own server), `offline` (a development build pointed at another server).
+pub fn connect(app: &AppHandle) -> Result<(), &'static str> {
     let shell = app.state::<Shell>();
-    let Some(main) = app.get_webview_window("main") else { return false };
-    if !reachable(&shell.jassi) {
-        return false;
+    let main = app.get_webview_window("main").ok_or("failed")?;
+    match app.try_state::<Server>() {
+        Some(server) => server.ready()?,
+        None if !reachable(&shell.jassi) => return Err("offline"),
+        None => {}
     }
     let attempt = {
         let mut p = shell.page.lock().unwrap();
         p.nav += 1;
         p.nav
     };
-    if main.navigate(shell.jassi.clone()).is_err() {
-        return false;
-    }
-    // If the page never says hello, go back to the "Can't reach" screen.
+    main.navigate(shell.jassi.clone()).map_err(|_| "failed")?;
+    // If the page never says hello, go back to the start screen, which says so.
+    let why = if shell.local { "failed" } else { "offline" };
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(15));
@@ -243,11 +260,11 @@ pub fn connect(app: &AppHandle) -> bool {
         };
         let start = shell.start_url.lock().unwrap().clone();
         if let (true, Some(mut start), Some(main)) = (stuck, start, app.get_webview_window("main")) {
-            start.set_fragment(Some("offline"));
+            start.set_fragment(Some(why));
             let _ = main.navigate(start);
         }
     });
-    true
+    Ok(())
 }
 
 /// The bridge script reports "start" as soon as a J.A.S.S.I page begins and "loaded" when it is ready.

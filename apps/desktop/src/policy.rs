@@ -385,13 +385,14 @@ fn is_localhost(u: &Url) -> bool {
     matches!(u.host_str(), Some("localhost") | Some("127.0.0.1") | Some("[::1]"))
 }
 
-/// Rule 6: HTTPS only. Plain HTTP only for localhost, and only in dev builds.
+/// Rule 6: HTTPS only, except plain HTTP to the app's own server on this computer (`own`: exactly that
+/// address, port included) and, in dev builds only, to anything on localhost.
 /// Returns the server address without a trailing slash.
-pub fn check_server(server: &str, dev: bool) -> Result<String, &'static str> {
+pub fn check_server(server: &str, own: Option<&Url>, dev: bool) -> Result<String, &'static str> {
     let u = Url::parse(server.trim()).map_err(|_| "bad_server")?;
     let allowed = match u.scheme() {
         "https" => true,
-        "http" => dev && is_localhost(&u),
+        "http" => own.is_some_and(|own| is_localhost(own) && same_origin(&u, own)) || (dev && is_localhost(&u)),
         _ => false,
     };
     if !allowed {
@@ -595,28 +596,58 @@ mod tests {
 
     #[test]
     fn https_only_with_localhost_allowed_in_dev_builds_alone() {
-        assert_eq!(check_server("https://jassi.pulin-chaudhari.workers.dev/", false).unwrap(), "https://jassi.pulin-chaudhari.workers.dev");
-        assert_eq!(check_server("http://localhost:8799", true).unwrap(), "http://localhost:8799");
-        assert_eq!(check_server("http://127.0.0.1:8799/", true).unwrap(), "http://127.0.0.1:8799");
-        assert_eq!(check_server("http://localhost:8799", false), Err("https_only"));
-        assert_eq!(check_server("http://example.com", true), Err("https_only"));
-        assert_eq!(check_server("http://localhost.evil.com", true), Err("https_only"));
-        assert_eq!(check_server("ftp://example.com", true), Err("https_only"));
-        assert_eq!(check_server("https://user:pw@example.com", false), Err("bad_server"));
-        assert_eq!(check_server("not a url", true), Err("bad_server"));
+        let check = |server: &str, dev: bool| check_server(server, None, dev);
+        assert_eq!(check("https://jassi.example.com/", false).unwrap(), "https://jassi.example.com");
+        assert_eq!(check("http://localhost:8799", true).unwrap(), "http://localhost:8799");
+        assert_eq!(check("http://127.0.0.1:8799/", true).unwrap(), "http://127.0.0.1:8799");
+        assert_eq!(check("http://localhost:8799", false), Err("https_only"));
+        assert_eq!(check("http://example.com", true), Err("https_only"));
+        assert_eq!(check("http://localhost.evil.com", true), Err("https_only"));
+        assert_eq!(check("ftp://example.com", true), Err("https_only"));
+        assert_eq!(check("https://user:pw@example.com", false), Err("bad_server"));
+        assert_eq!(check("not a url", true), Err("bad_server"));
+    }
+
+    #[test]
+    fn release_builds_pair_over_http_with_the_apps_own_server_and_no_other() {
+        let own = Url::parse("http://localhost:7777").unwrap();
+        let check = |server: &str| check_server(server, Some(&own), false);
+        assert_eq!(check("http://localhost:7777").unwrap(), "http://localhost:7777");
+        assert_eq!(check("http://localhost:7777/").unwrap(), "http://localhost:7777");
+        assert_eq!(check("http://localhost:7778"), Err("https_only")); // another program on this computer
+        assert_eq!(check("http://127.0.0.1:7777"), Err("https_only")); // not the address the window shows
+        assert_eq!(check("http://localhost"), Err("https_only"));
+        assert_eq!(check("http://localhost.evil.com:7777"), Err("https_only"));
+        assert_eq!(check("http://example.com:7777"), Err("https_only"));
+        assert_eq!(check("http://user:pw@localhost:7777"), Err("bad_server"));
+        assert_eq!(check("http://localhost:7777/?x=1"), Err("bad_server"));
+        // Only a server on this computer can be "own": a far-away address never unlocks plain HTTP.
+        let far = Url::parse("http://example.com").unwrap();
+        assert_eq!(check_server("http://example.com", Some(&far), false), Err("https_only"));
     }
 
     #[test]
     fn only_the_jassi_origin_gets_the_bridge() {
-        let jassi = Url::parse("https://jassi.pulin-chaudhari.workers.dev").unwrap();
+        // The app's own server on this computer: the address the window shows, port included.
+        let jassi = Url::parse("http://localhost:7777").unwrap();
         let ours = |page: &str| same_origin(&Url::parse(page).unwrap(), &jassi);
-        assert!(ours("https://jassi.pulin-chaudhari.workers.dev/setup?x=1"));
-        assert!(!ours("https://jassi.pulin-chaudhari.workers.dev.evil.com/"));
-        assert!(!ours("http://jassi.pulin-chaudhari.workers.dev/"));
-        assert!(!ours("https://jassi.pulin-chaudhari.workers.dev:8443/"));
+        assert!(ours("http://localhost:7777/setup?x=1"));
+        assert!(!ours("http://localhost:7778/")); // another program on this computer
+        assert!(!ours("http://localhost/"));
+        assert!(!ours("https://localhost:7777/"));
+        assert!(!ours("http://127.0.0.1:7777/"));
+        assert!(!ours("http://localhost.evil.com:7777/"));
+        assert!(!ours("http://evil.com:7777/"));
         assert!(!ours("https://accounts.google.com/"));
         assert!(!ours("tauri://localhost/index.html"));
         assert!(!ours("about:blank"));
+        // A development build pointed at a hosted server (JASSI_URL).
+        let hosted = Url::parse("https://jassi.example.com").unwrap();
+        let theirs = |page: &str| same_origin(&Url::parse(page).unwrap(), &hosted);
+        assert!(theirs("https://jassi.example.com/setup?x=1"));
+        assert!(!theirs("https://jassi.example.com.evil.com/"));
+        assert!(!theirs("http://jassi.example.com/"));
+        assert!(!theirs("https://jassi.example.com:8443/"));
     }
 
     #[test]

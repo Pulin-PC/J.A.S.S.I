@@ -33,7 +33,7 @@ pub fn shell_connect(app: AppHandle, webview: Webview) -> Value {
     if webview.label() != "main" {
         return fail("not_allowed");
     }
-    json!({ "ok": shell::connect(&app) })
+    result(shell::connect(&app))
 }
 
 /// The Stop button on the "J.A.S.S.I is working" banner.
@@ -144,7 +144,7 @@ pub fn jn_pair(app: AppHandle, webview: Webview, shell: State<Shell>, args: Pair
     if !shell.allows(&webview) {
         return fail("not_allowed");
     }
-    let server = match policy::check_server(&args.server, config::DEV) {
+    let server = match policy::check_server(&args.server, shell.own_server(), config::DEV) {
         Ok(server) => server,
         Err(why) => return fail(why),
     };
