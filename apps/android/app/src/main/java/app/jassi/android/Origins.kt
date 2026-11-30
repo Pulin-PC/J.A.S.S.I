@@ -4,7 +4,10 @@ import java.net.URI
 
 /** Pure helpers for "is this address the J.A.S.S.I site?" and "may the device channel talk to this server?". */
 object Origins {
-    private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1")
+    /** The web screens ship inside the app and are served from here (WebViewAssetLoader's default domain). */
+    const val ASSET_HOST = "appassets.androidplatform.net"
+    const val ASSET = "https://$ASSET_HOST"
+    const val HOME = "$ASSET/index.html"
 
     /** scheme://host[:port] in lower case, or null when the address is not a plain web address. */
     fun of(url: String?): String? {
@@ -22,15 +25,15 @@ object Origins {
         return x != null && x == of(b)
     }
 
+    /** Is this the app's own web screens? (bridge, microphone, navigation inside the app) */
+    fun isJassi(url: String?): Boolean = of(url) == ASSET
+
     /**
-     * Contract §4 rule 6: HTTPS only; plain HTTP only for localhost in debug builds.
-     * On top of that the server must be the site this app was built for, so a page can never
-     * point screen control at some other server.
+     * May the device channel use this pairing? Only one made by the app's own screens, which is relay mode:
+     * the phone reaches the computer through the J.A.S.S.I account (Relay.kt), never a server a page names.
      */
-    fun serverAllowed(server: String?, jassiUrl: String, debug: Boolean): Boolean {
-        val origin = of(server) ?: return false
-        val host = URI(origin).host
-        if (origin.startsWith("http://")) return debug && host in LOCAL_HOSTS
-        return origin == of(jassiUrl) || (debug && host in LOCAL_HOSTS)
-    }
+    fun serverAllowed(server: String?): Boolean = relayMode(server)
+
+    /** pair({server: location.origin}) from the app's own screens means "reach the computer through the relay". */
+    fun relayMode(server: String?): Boolean = of(server) == ASSET
 }

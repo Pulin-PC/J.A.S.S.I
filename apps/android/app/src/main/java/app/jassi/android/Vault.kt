@@ -19,15 +19,26 @@ object Vault {
     data class Pairing(val server: String, val deviceId: String, val token: String)
 
     private const val KEY_NAME = "jassi_device_token"
+    private const val ACCOUNT_KEY = "jassi_account"   // its own key: unpairing must not sign you out
     private const val STORE = "AndroidKeyStore"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences("jassi", Context.MODE_PRIVATE)
 
+    private fun seal(text: String, keyName: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(keyName)) }
+        val sealed = cipher.doFinal(text.toByteArray())
+        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(sealed, Base64.NO_WRAP)
+    }
+
+    private fun open(box: String, keyName: String): String {
+        val (iv, sealed) = box.split(":").map { Base64.decode(it, Base64.NO_WRAP) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(keyName), GCMParameterSpec(128, iv)) }
+        return String(cipher.doFinal(sealed))
+    }
+
     fun save(context: Context, pairing: Pairing) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val sealed = cipher.doFinal(pairing.token.toByteArray())
-        val box = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(sealed, Base64.NO_WRAP)
+        val box = seal(pairing.token, KEY_NAME)
         prefs(context).edit()
             .putString("server", pairing.server.trimEnd('/'))
             .putString("device_id", pairing.deviceId)
@@ -40,9 +51,7 @@ object Vault {
         val server = p.getString("server", null) ?: return null
         val box = p.getString("token_box", null) ?: return null
         return try {
-            val (iv, sealed) = box.split(":").map { Base64.decode(it, Base64.NO_WRAP) }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv)) }
-            Pairing(server, p.getString("device_id", "").orEmpty(), String(cipher.doFinal(sealed)))
+            Pairing(server, p.getString("device_id", "").orEmpty(), open(box, KEY_NAME))
         } catch (_: Exception) {
             clear(context)
             null
@@ -54,6 +63,20 @@ object Vault {
         try { KeyStore.getInstance(STORE).apply { load(null) }.deleteEntry(KEY_NAME) } catch (_: Exception) { }
     }
 
+    /** A small secret kept for the J.A.S.S.I account (the Supabase session, the sign-in verifier), sealed by the Keystore. */
+    fun saveSecret(context: Context, name: String, text: String) {
+        prefs(context).edit().putString("acct_$name", seal(text, ACCOUNT_KEY)).apply()
+    }
+
+    fun loadSecret(context: Context, name: String): String? {
+        val box = prefs(context).getString("acct_$name", null) ?: return null
+        return try { open(box, ACCOUNT_KEY) } catch (_: Exception) { clearSecret(context, name); null }
+    }
+
+    fun clearSecret(context: Context, name: String) {
+        prefs(context).edit().remove("acct_$name").apply()
+    }
+
     fun blockedApps(context: Context): Set<String> =
         prefs(context).getStringSet("blocked_apps", emptySet()).orEmpty().toSet()
 
@@ -61,10 +84,10 @@ object Vault {
         prefs(context).edit().putStringSet("blocked_apps", Policy.normalize(ids)).apply()
     }
 
-    private fun key(): SecretKey {
+    private fun key(name: String): SecretKey {
         val store = KeyStore.getInstance(STORE).apply { load(null) }
-        (store.getKey(KEY_NAME, null) as? SecretKey)?.let { return it }
-        val spec = KeyGenParameterSpec.Builder(KEY_NAME, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        (store.getKey(name, null) as? SecretKey)?.let { return it }
+        val spec = KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)

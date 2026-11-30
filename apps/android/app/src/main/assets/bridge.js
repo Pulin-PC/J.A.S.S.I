@@ -37,11 +37,12 @@
     });
   }
 
-  var api = { platform: "android", version: "__VERSION__", contract: 1 };
-  ["listApps", "permissions", "openPermission", "pair", "unpair", "setPolicy", "openExternal", "biometric",
-   "listenStart", "listenStop", "speak", "speakStop", "notify", "stop", "bubble", "updateCheck", "updateInstall",
-   "openApp", "navigate", "clock", "reminders", "messages"].forEach(function (name) {
-    api[name] = function (args) { return call(name, args); };
+  // relay: the page reaches the computer through relayCall() (the J.A.S.S.I account), not plain fetch.
+  var api = { platform: "android", version: "__VERSION__", contract: 1, relay: true };
+  __METHODS__.forEach(function (name) {
+    api[name] = name === "accountPassword"
+      ? function (email, password) { return call(name, [email, password]); }   // debug builds only
+      : function (args) { return call(name, args); };
   });
   Object.defineProperty(window, "jassiNative", { value: Object.freeze(api), writable: false, configurable: false });
   host.postMessage(JSON.stringify({ hello: 1 }));

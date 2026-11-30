@@ -2,12 +2,11 @@ package app.jassi.android
 
 import android.content.Context
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
- * The device channel (contract §4): asks the server for the next thing to do, does it through
- * [ScreenService], posts the result. It runs in native code so it keeps going while another app
+ * The device channel (contract §4): asks the computer for the next thing to do, does it through
+ * [ScreenService], posts the result. Every call goes through the relay (Relay.kt) as the signed-in
+ * J.A.S.S.I account, carrying this phone's own device token. It runs in native code so it keeps going while another app
  * is in front, and only while the phone is paired AND the user has switched the service on.
  * The token is never logged; nothing read from the screen is stored.
  */
@@ -15,7 +14,7 @@ object DeviceChannel {
     private const val WAIT_SECONDS = 25
 
     @Volatile private var loop: Thread? = null
-    @Volatile private var open: HttpURLConnection? = null
+    @Volatile private var open: UrlHttp? = null
 
     /** Start or stop to match the current state. Call after pair / unpair and when the service comes or goes. */
     @Synchronized
@@ -35,21 +34,28 @@ object DeviceChannel {
         val thread = loop ?: return
         loop = null
         thread.interrupt()
-        val waiting = open   // the old loop's request; a new loop must not lose its own
-        Thread { waiting?.disconnect() }.start()
+        open?.cancel()   // the old loop's request; a new loop has its own
+        open = null
     }
 
     private fun active() = loop === Thread.currentThread()
 
     private fun run(context: Context) {
         val backoff = Backoff()
+        val http = UrlHttp().also { open = it }
+        val relay = Relay(http, Accounts.get(context))
         while (active()) {
             val pairing = Vault.load(context) ?: break
             val service = ScreenService.instance ?: break
-            if (!Origins.serverAllowed(pairing.server, BuildConfig.JASSI_URL, BuildConfig.DEBUG)) break
+            if (!Origins.serverAllowed(pairing.server)) break   // an old pairing with the website: the page pairs again
             try {
-                val next = call("GET", "${pairing.server}/api/device/next?wait=$WAIT_SECONDS", pairing.token, null)
-                when (next.code) {
+                val next = call(relay, "GET", "/api/device/next?wait=$WAIT_SECONDS", pairing.token, null)
+                if (next.signin) {
+                    // Signed out of the J.A.S.S.I account: stay paired, wait, and look again.
+                    Thread.sleep(backoff.nextDelay())
+                    continue
+                }
+                when (next.status) {
                     200 -> {
                         backoff.reset()
                         val op = JSONObject(next.body)
@@ -58,11 +64,11 @@ object DeviceChannel {
                             Thread { Updater.checkNow(context.applicationContext, true) }.start()
                             JSONObject().put("ok", true).put("data", JSONObject().put("checking", true))
                         } else service.run(op.optString("op"), op.optJSONObject("args") ?: JSONObject())
-                        if (active()) post(pairing, result.put("id", op.opt("id")))
+                        if (active()) post(relay, pairing, result.put("id", op.opt("id")))
                     }
                     204 -> backoff.reset()
                     401 -> {
-                        // The server no longer knows this phone: forget the token and stop.
+                        // The computer no longer knows this phone: forget the token and stop.
                         if (active()) {
                             Vault.clear(context)
                             synchronized(this) { if (active()) loop = null }
@@ -80,10 +86,10 @@ object DeviceChannel {
         }
     }
 
-    private fun post(pairing: Vault.Pairing, result: JSONObject) {
+    private fun post(relay: Relay, pairing: Vault.Pairing, result: JSONObject) {
         repeat(2) {
             try {
-                if (call("POST", "${pairing.server}/api/device/result", pairing.token, result.toString()).code in 200..299) return
+                if (call(relay, "POST", "/api/device/result", pairing.token, result.toString()).status in 200..299) return
             } catch (_: InterruptedException) {
                 return
             } catch (_: Exception) {
@@ -92,28 +98,11 @@ object DeviceChannel {
         }
     }
 
-    private class Answer(val code: Int, val body: String)
-
-    private fun call(method: String, url: String, token: String, body: String?): Answer {
-        val c = URL(url).openConnection() as HttpURLConnection
-        open = c
-        try {
-            c.requestMethod = method
-            c.connectTimeout = 10_000
-            c.readTimeout = (WAIT_SECONDS + 10) * 1_000
-            c.setRequestProperty("Authorization", "Bearer $token")
-            c.setRequestProperty("Accept", "application/json")
-            if (body != null) {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(body.toByteArray()) }
-            }
-            val code = c.responseCode
-            val text = if (code == 200) c.inputStream.bufferedReader().use { it.readText() } else ""
-            return Answer(code, text)
-        } finally {
-            open = null
-            c.disconnect()
-        }
+    private fun call(relay: Relay, method: String, path: String, token: String, body: String?): Relay.Answer {
+        val headers = JSONObject().put("authorization", "Bearer $token").put("accept", "application/json")
+        if (body != null) headers.put("content-type", "application/json")
+        val answer = relay.call(method, path, headers, body, limitMs = (WAIT_SECONDS + 60) * 1_000L)
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        return answer
     }
 }

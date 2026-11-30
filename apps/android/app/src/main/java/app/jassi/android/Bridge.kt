@@ -25,16 +25,27 @@ object Shell {
     var activity: MainActivity? = null
 }
 
+/** The methods window.jassiNative offers. accountPassword exists only in debug builds (emulator testing). */
+object BridgeMethods {
+    private val ALL = listOf("listApps", "permissions", "openPermission", "pair", "unpair", "setPolicy", "openExternal", "biometric",
+        "listenStart", "listenStop", "speak", "speakStop", "notify", "stop", "bubble", "updateCheck", "updateInstall",
+        "openApp", "navigate", "clock", "reminders", "messages",
+        "accountInfo", "accountStart", "accountSignOut", "relayCall")
+
+    fun names(debug: Boolean): List<String> = if (debug) ALL + "accountPassword" else ALL
+}
+
 /**
  * window.jassiNative (contract §2). The page talks to us over a web message channel that
  * WebView itself only opens for the J.A.S.S.I origin; we also refuse anything that is not the main frame.
  */
 class Bridge(private val activity: MainActivity, private val web: WebView) {
     private val main = Handler(Looper.getMainLooper())
-    private val jassiOrigin = Origins.of(BuildConfig.JASSI_URL)!!
+    private val jassiOrigin = Origins.ASSET
     private var page: JavaScriptReplyProxy? = null
     private val waiting = ArrayDeque<JSONObject>()
     private val worker = Executors.newSingleThreadExecutor()
+    private val relays = Executors.newCachedThreadPool()   // relay calls can wait minutes (long polls): never behind other work
 
     fun install(): Boolean {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
@@ -46,6 +57,7 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
         }
         val script = activity.assets.open("bridge.js").bufferedReader().use { it.readText() }
             .replace("__VERSION__", BuildConfig.VERSION_NAME)
+            .replace("__METHODS__", org.json.JSONArray(BridgeMethods.names(BuildConfig.DEBUG)).toString())
         WebViewCompat.addDocumentStartJavaScript(web, script, origins)
         return true
     }
@@ -94,6 +106,7 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
 
     private fun call(method: String, args: Any?, done: Reply) {
         val o = args as? JSONObject ?: JSONObject()
+        if (method !in BridgeMethods.names(BuildConfig.DEBUG)) return done(fail("unknown_method"))
         when (method) {
             "openExternal" -> {
                 val url = (args as? String) ?: o.optString("url")
@@ -139,6 +152,23 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
             }
             "updateCheck" -> worker.execute { done(Updater.checkNow(activity, false)) }
             "updateInstall" -> worker.execute { done(Updater.install(activity)) }
+            // The J.A.S.S.I account and the relay to the owner's computer (Relay.kt, Accounts.kt).
+            "accountInfo" -> worker.execute { done(Accounts.get(activity).info()) }
+            "accountStart" -> done(Accounts.start(activity))
+            "accountSignOut" -> relays.execute { done(Accounts.get(activity).signOut()) }
+            "accountPassword" -> if (BuildConfig.DEBUG) relays.execute {
+                val a = args as? org.json.JSONArray
+                val email = a?.optString(0) ?: o.optString("email")
+                val password = a?.optString(1) ?: o.optString("password")
+                done(Accounts.get(activity).password(email, password))
+            } else done(fail("unknown_method"))
+            "relayCall" -> relays.execute {
+                val body = o.opt("body")
+                val answer = Relay(UrlHttp(), Accounts.get(activity)).call(
+                    o.optString("method", "GET"), o.optString("path"), o.optJSONObject("headers"),
+                    if (body == null || body == JSONObject.NULL) null else body.toString())
+                done(answer.toJson())
+            }
             else -> done(fail("unknown_method"))
         }
     }
@@ -148,7 +178,7 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
         val deviceId = o.optString("deviceId")
         val token = o.optString("token")
         if (deviceId.isBlank() || token.isBlank()) return fail("bad_args")
-        if (!Origins.serverAllowed(server, BuildConfig.JASSI_URL, BuildConfig.DEBUG)) return fail("bad_server")
+        if (!Origins.serverAllowed(server)) return fail("bad_server")   // relay mode only (Origins.relayMode)
         Vault.save(activity, Vault.Pairing(Origins.of(server)!!, deviceId, token))
         DeviceChannel.refresh(activity)   // starts now if screen control is on, otherwise when the user switches it on
         return ok()

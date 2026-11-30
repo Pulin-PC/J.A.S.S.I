@@ -5,8 +5,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// The web app this shell wraps. Point it somewhere else with -PjassiUrl=http://localhost:8787
-val jassiUrl = (providers.gradleProperty("jassiUrl").orNull ?: "https://jassi.pulin-chaudhari.workers.dev").trimEnd('/')
+// J.A.S.S.I's web screens ship inside the app: the repository's public/ folder is copied into the APK's assets
+// (assets/public/) and served at https://appassets.androidplatform.net/ (MainActivity, WebViewAssetLoader).
+val jassiWeb = layout.buildDirectory.dir("generated/jassiWeb")
+val copyJassiWeb = tasks.register<Sync>("copyJassiWeb") {
+    from(rootProject.file("../../public")) { exclude("_headers") }
+    into(jassiWeb.map { it.dir("public") })
+}
+tasks.named("preBuild") { dependsOn(copyJassiWeb) }
 
 android {
     namespace = "app.jassi.android"
@@ -16,9 +22,8 @@ android {
         applicationId = "app.jassi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.4.1"
-        buildConfigField("String", "JASSI_URL", "\"$jassiUrl\"")
+        versionCode = 14
+        versionName = "0.5.0"
     }
     buildFeatures { buildConfig = true }
     // Releases must always be signed with the SAME key, or installed apps refuse the update (Updater.kt checks it,
@@ -38,6 +43,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
+    sourceSets["main"].assets.srcDir(jassiWeb)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

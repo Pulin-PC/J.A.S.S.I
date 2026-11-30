@@ -29,21 +29,25 @@ class OriginsTest {
         assertFalse(Origins.same(null, site))
     }
 
-    @Test fun `the device channel only talks to the site this app was built for, over HTTPS`() {
-        assertTrue(Origins.serverAllowed(site, site, debug = false))
-        assertTrue(Origins.serverAllowed("$site/", site, debug = false))
-        assertFalse(Origins.serverAllowed("https://evil.example", site, debug = false))
-        assertFalse(Origins.serverAllowed("https://evil.example", site, debug = true))
-        assertFalse(Origins.serverAllowed("http://jassi.pulin-chaudhari.workers.dev", site, debug = true))
-        assertFalse(Origins.serverAllowed("", site, debug = true))
-        assertFalse(Origins.serverAllowed(null, site, debug = true))
+    @Test fun `the app's own screens are exactly the asset origin`() {
+        assertTrue(Origins.isJassi("https://appassets.androidplatform.net/index.html"))
+        assertTrue(Origins.isJassi("https://appassets.androidplatform.net/app.js?x=1"))
+        assertTrue(Origins.isJassi("HTTPS://APPASSETS.androidplatform.net:443/"))
+        for (url in listOf(site, "http://appassets.androidplatform.net/", "https://appassets.androidplatform.net.evil.com/",
+                "https://appassets.androidplatform.net@evil.com/", "https://x.appassets.androidplatform.net/",
+                "https://appassets.androidplatform.net:8443/", "http://localhost:8787", "file:///android_asset/public/index.html", null)) {
+            assertFalse("$url", Origins.isJassi(url))
+        }
     }
 
-    @Test fun `plain HTTP is only for localhost, and only in debug builds`() {
-        assertTrue(Origins.serverAllowed("http://localhost:8787", site, debug = true))
-        assertTrue(Origins.serverAllowed("http://127.0.0.1:8787", site, debug = true))
-        assertFalse(Origins.serverAllowed("http://localhost:8787", site, debug = false))
-        assertFalse(Origins.serverAllowed("http://192.168.1.20:8787", site, debug = true))
-        assertFalse(Origins.serverAllowed("http://example.com", site, debug = true))
+    @Test fun `pairing is only accepted from the app's own screens, which means relay mode`() {
+        assertTrue(Origins.relayMode("https://appassets.androidplatform.net"))
+        assertTrue(Origins.serverAllowed("https://appassets.androidplatform.net"))
+        assertTrue(Origins.serverAllowed("https://appassets.androidplatform.net/"))
+        for (server in listOf(site, "https://evil.example", "http://appassets.androidplatform.net", "http://localhost:8787",
+                "http://127.0.0.1:7777", "https://appassets.androidplatform.net.evil.com", "", null)) {
+            assertFalse("$server", Origins.serverAllowed(server))
+            assertFalse("$server", Origins.relayMode(server))
+        }
     }
 }

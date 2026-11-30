@@ -33,9 +33,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 
-/** The whole app: one WebView showing the J.A.S.S.I site, plus the "can't reach" screen. */
+/** The whole app: one WebView showing J.A.S.S.I's screens (shipped inside the app), plus the "can't reach" screen. */
 class MainActivity : FragmentActivity() {
     companion object {
         const val ASK_CONTACTS = "app.jassi.android.ASK_CONTACTS"
@@ -51,6 +52,14 @@ class MainActivity : FragmentActivity() {
     private lateinit var errorScreen: View
     private var failed = false
     private var webMicRequest: PermissionRequest? = null
+    // The repository's public/ folder, copied into assets/public/ at build time, served at https://appassets.androidplatform.net/
+    private val assetLoader by lazy {
+        val files = WebViewAssetLoader.AssetsPathHandler(this)
+        WebViewAssetLoader.Builder()
+            .setDomain(Origins.ASSET_HOST)
+            .addPathHandler("/") { path -> files.handle("public/" + path.ifEmpty { "index.html" }) }
+            .build()
+    }
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         webMicRequest?.let { if (granted) it.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else it.deny() }
@@ -128,7 +137,7 @@ class MainActivity : FragmentActivity() {
 
         if (savedInstanceState == null) {
             handleIntent(intent)
-            web.loadUrl(BuildConfig.JASSI_URL)
+            web.loadUrl(Origins.HOME)
         } else {
             web.restoreState(savedInstanceState)
         }
@@ -231,7 +240,10 @@ class MainActivity : FragmentActivity() {
             ask("contacts")
         }
         val link = intent.dataString
-        if (intent.action == Intent.ACTION_VIEW && link != null && link.startsWith("jassi://auth")) {
+        if (intent.action == Intent.ACTION_VIEW && Accounts.isAccountLink(intent.data)) {
+            val uri = intent.data!!
+            Thread { Accounts.finish(applicationContext, uri) }.start()   // exchanges the code; the page hears "account"
+        } else if (intent.action == Intent.ACTION_VIEW && link != null && link.startsWith("jassi://auth")) {
             bridge.event(JSONObject().put("type", "auth").put("url", link))
         } else if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
@@ -241,7 +253,7 @@ class MainActivity : FragmentActivity() {
 
     fun hasMic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun isJassi(url: String?) = Origins.same(url, BuildConfig.JASSI_URL)
+    private fun isJassi(url: String?) = Origins.isJassi(url)
 
     private fun showError() {
         failed = true
@@ -251,7 +263,7 @@ class MainActivity : FragmentActivity() {
 
     private fun retry() {
         failed = false
-        web.loadUrl(web.url?.takeIf { isJassi(it) } ?: BuildConfig.JASSI_URL)
+        web.loadUrl(web.url?.takeIf { isJassi(it) } ?: Origins.HOME)
     }
 
     private fun buildErrorScreen(): View {
@@ -278,6 +290,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private inner class Pages : WebViewClient() {
+        /** The app's own screens come from inside the APK; nothing on that address ever goes to the network. */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (request.url.host != Origins.ASSET_HOST) return null
+            return assetLoader.shouldInterceptRequest(request.url)
+                ?: WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!request.isForMainFrame) return false
             val url = request.url.toString()
