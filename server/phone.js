@@ -387,6 +387,7 @@ export async function play({ q, where }) {
 }
 
 // Tap the app's search bar, type, press Enter. Only boxes that say they search.
+export const searchInApp = (app, q) => searchOnScreen(app, q);
 async function searchOnScreen(app, q) {
   const s = await lookFor(app, nodes => nodes.find(x => !x.secure && (x.editable || x.clickable) && /search/i.test(label(x))), 4);
   need(s, `I couldn't find the search bar in ${app.name}.`);

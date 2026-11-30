@@ -14,7 +14,7 @@ const VERBS = "email|draft|open|launch|start|close|search|type|google|look up|fi
   "set|remind|note|order|get me|pay|transfer|navigate|take me|directions|add|put|schedule|create|make|book|read|check|" +
   "show|give|stop|call|save|write|brief|what|how";
 const SPLIT = new RegExp(
-  "\\s*(?:[,.;]\\s*)?\\b(?:and then|and also|and after that|after that|and|then)\\b[,]?\\s+(?=(?:" + VERBS + ")\\b)" +
+  "\\s*(?:[,.;]\\s*)?(?:\\b(?:and then|and also|and after that|after that|and|nd|then)\\b|&)[,]?\\s+(?=(?:" + VERBS + ")\\b)" +
   "|(?:[.;!?]|,)\\s+(?=(?:" + VERBS + ")\\b)", "i");
 const POLITE = /^(?:(?:hey|hi|ok|okay|so|now|also|and|then|um+|uh+|please|jassi|jessie|jassie|can you|could you|would you|will you|i want you to|i need you to|go ahead and|just|kindly)[\s,]+)+/i;
 const QUESTION = /^(what|who|whom|whose|when|where|why|how|which|is|are|am|was|were|do|does|did|can i|should|would|will|tell me about|explain|define|calculate|translate|summari[sz]e|describe)\b/i;
@@ -48,6 +48,8 @@ export const SITES = {
   irctc: "https://www.irctc.co.in", makemytrip: "https://www.makemytrip.com", "book my show": "https://in.bookmyshow.com",
   bookmyshow: "https://in.bookmyshow.com", rapido: "https://www.rapido.bike", news: "https://news.google.com", "google news": "https://news.google.com",
   translate: "https://translate.google.com", "google translate": "https://translate.google.com", keep: "https://keep.google.com",
+  ajio: "https://www.ajio.com", nykaa: "https://www.nykaa.com", "nykaa fashion": "https://www.nykaafashion.com", tatacliq: "https://www.tatacliq.com",
+  "tata cliq": "https://www.tatacliq.com", jiomart: "https://www.jiomart.com", snapdeal: "https://www.snapdeal.com",
 };
 
 // Messages in any app but WhatsApp (the message tool is WhatsApp only).
@@ -67,7 +69,9 @@ const NOT_A_NAME = /['’]s\b|\b(?:chat|chats|dm|dms|inbox|profile|page|account|
 // Short names people say for an app.
 export const APP_ALIAS = { vscode: "visual studio code", "vs code": "visual studio code", yt: "youtube", "you tube": "youtube", "yt music": "youtube music", gmaps: "google maps", insta: "instagram", wa: "whatsapp" };
 
-export const ENGINES = "google|youtube|amazon|flipkart|wikipedia|github|reddit|linkedin|spotify|maps|google maps|swiggy|zomato|blinkit|zepto";
+// Shopping apps: a search for one of these opens inside that app.
+export const SHOP_ENGINES = "amazon|flipkart|myntra|ajio|meesho|nykaa fashion|nykaa|tata cliq|tatacliq|jiomart|snapdeal|bigbasket";
+export const ENGINES = "google|youtube|wikipedia|github|reddit|linkedin|spotify|maps|google maps|swiggy|zomato|blinkit|zepto|instagram|" + SHOP_ENGINES;
 
 export class Step {
   constructor(kind, args = {}, opts = {}) {
@@ -162,7 +166,11 @@ export class Parser {
     // "open youtube and search for X" -> search YouTube, not Google
     for (let i = 1; i < steps.length; i++) {
       const prev = steps[i - 1], st = steps[i];
-      if (st.kind === "search" && prev.kind === "open_app" && !/\bon\s+google\b/i.test(st.clause) && ENGINES.split("|").includes(prev.args.app)) st.args.engine = prev.args.app;
+      if (st.kind !== "search" || prev.kind !== "open_app" || (st.typed && !ENGINES.split("|").includes(prev.args.app)) || /\b(?:on|in|using)\s+google\b/i.test(st.clause) || st.args.engine !== "google") continue;
+      if (ENGINES.split("|").includes(prev.args.app)) { st.args.engine = prev.args.app; if (prev.args.web) st.args.web = true; }
+      // "open <any other app> and search X" means search inside that app, never on Google: the brain works the app.
+      else if (!/^(chrome|google chrome|browser|safari|firefox|edge)$/.test(prev.args.app))
+        steps.splice(i - 1, 2, new Step("unknown", { text: prev.clause + " and " + st.clause }, { free: true, clause: text }));
     }
     // "type X" only means a search right after opening a site that has one ("open youtube and type X"); otherwise the brain decides.
     return steps.map((st, i) => st.typed && !(steps[i - 1]?.kind === "open_app" && ENGINES.split("|").includes(steps[i - 1].args.app))
@@ -289,14 +297,19 @@ export class Parser {
       st[0].typed = true;
       return st;
     }
+    if ((m = c.match(new RegExp(`^(?:show(?: me)?|find(?: me)?|shop for|browse|look for)\\s+(.+?)\\s+(?:on|in)\\s+(${SHOP_ENGINES})(?:\\s+app)?$`, "i"))))
+      return S("search", { q: stripText(m[1]), engine: m[2].toLowerCase() }, { free: true });
     if ((m = c.match(/^play\s+(.+?)(?:\s+(?:on|in|from)\s+(spotify|youtube|youtube music))?$/i)))
       return S("play", { q: stripText(m[1]), where: (m[2] || "youtube").toLowerCase() }, { free: true });
     if ((m = c.match(/^(?:navigate|take me|directions|get directions|drive|how do i get)\s+(?:to\s+)?(.+)$/i)))
       return S("directions", { to: stripText(m[1]) }, { free: true });
 
     // ---- open app / site
-    if ((m = c.match(/^(?:open|launch|start|go to|bring up|show|pull up)\s+(?:up\s+)?(?:the\s+|my\s+)?(.+?)(?:\s+app)?$/i))) {
-      const t0 = stripText(m[1]).toLowerCase(), t = APP_ALIAS[t0] || t0;
+    if ((m = c.match(/^(?:open|launch|start|go to|bring up|show|pull up)\s+(?:up\s+)?(?:the\s+|my\s+)?(.+?)(?:\s+(?:shopping\s+)?(?:app|application))?$/i))) {
+      // "open ajio website" / "open ajio web" asks for the site; "open ajio" and "open ajio app" mean the app.
+      const w = stripText(m[1]).toLowerCase().match(/^(.+?)\s+(?:web ?site|web|online)$/);
+      const t0 = w && SITES[APP_ALIAS[w[1]] || w[1]] ? w[1] : stripText(m[1]).toLowerCase(), t = APP_ALIAS[t0] || t0;
+      if (w && t0 === w[1]) return S("open_app", { app: t, web: true }, { early: false });
       // "open google" may still become "open google pay" (locked) or "open google maps": don't fire early on a prefix.
       const longer = [...Object.keys(SITES), ...this.blocked].some(k => k.startsWith(t + " "));
       if (this.blocked.includes(t)) return S("open_app", { app: t });

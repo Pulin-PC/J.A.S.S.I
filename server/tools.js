@@ -5,8 +5,8 @@ import { decide, looksLikeInjection, screenRisk } from "./guard.js";
 import { rt, hhmm, hereScope } from "./runtime.js";
 import { businessMetrics } from "./metrics.js";
 import { SITES, APP_ALIAS } from "../public/reflex.js";
-import { deviceOp, deviceSay, SESSION_MS, allScanned, findScanned, targetFor } from "./device.js";
-import { phoneApp, readScreen, sendMessage, readyChat, unreadyChat, play as playOnPhone, addToCart, openIn, openLinkOnPhone, media, volume, SHOPS } from "./phone.js";
+import { deviceOp, deviceSay, SESSION_MS, allScanned, findScanned, targetFor, isOnline } from "./device.js";
+import { phoneApp, readScreen, sendMessage, readyChat, unreadyChat, play as playOnPhone, addToCart, openIn, openLinkOnPhone, searchInApp, media, volume, SHOPS } from "./phone.js";
 import { lockedReason } from "./catalog.js";
 import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
@@ -60,6 +60,12 @@ const SEARCH = {
   google: q => `https://www.google.com/search?q=${q}`, youtube: q => `https://www.youtube.com/results?search_query=${q}`,
   amazon: q => `https://www.amazon.in/s?k=${q}`, flipkart: q => `https://www.flipkart.com/search?q=${q}`,
   wikipedia: q => `https://en.wikipedia.org/w/index.php?search=${q}`, github: q => `https://github.com/search?q=${q}`,
+  myntra: q => `https://www.myntra.com/${decodeURIComponent(q).trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")}?rawQuery=${q}`,
+  ajio: q => `https://www.ajio.com/search/?text=${q}`, meesho: q => `https://www.meesho.com/search?q=${q}`,
+  nykaa: q => `https://www.nykaa.com/search/result/?q=${q}`, "nykaa fashion": q => `https://www.nykaafashion.com/catalogsearch/result/?q=${q}`,
+  tatacliq: q => `https://www.tatacliq.com/search/?searchCategory=all&text=${q}`, "tata cliq": q => `https://www.tatacliq.com/search/?searchCategory=all&text=${q}`,
+  jiomart: q => `https://www.jiomart.com/search/${q}`, snapdeal: q => `https://www.snapdeal.com/search?keyword=${q}`,
+  bigbasket: q => `https://www.bigbasket.com/ps/?q=${q}`,
   reddit: q => `https://www.reddit.com/search/?q=${q}`, linkedin: q => `https://www.linkedin.com/search/results/all/?keywords=${q}`,
   spotify: q => `https://open.spotify.com/search/${q}`, maps: q => `https://www.google.com/maps/search/${q}`,
   "google maps": q => `https://www.google.com/maps/search/${q}`, swiggy: q => `https://www.swiggy.com/search?query=${q}`,
@@ -67,6 +73,24 @@ const SEARCH = {
   blinkit: q => `https://blinkit.com/s/?q=${q}`, zepto: q => `https://www.zeptonow.com/search?query=${q}`,
   instagram: q => `https://www.instagram.com/explore/search/keyword/?q=${q}`,
 };
+
+// Shopping apps, by the name people say -> the name on the phone.
+export const SHOP_NAMES = { amazon: "Amazon", flipkart: "Flipkart", myntra: "Myntra", ajio: "AJIO", meesho: "Meesho", nykaa: "Nykaa",
+  "nykaa fashion": "Nykaa Fashion", tatacliq: "Tata CLiQ", "tata cliq": "Tata CLiQ", jiomart: "JioMart", snapdeal: "Snapdeal", bigbasket: "BigBasket" };
+// A shopping search inside the app on the user's phone. The app's own search page when it takes the link; when it only
+// opens its home screen, the search is typed into its search bar. Null when there's no such app to work with.
+async function shopSearch(engine, q, url) {
+  const app = findScreenApp(engine), hit = app && findScanned(app.id);
+  if (!hit || hit.scan.platform !== "android" || lockedReason(app)) return null;
+  const target = targetFor(hit.key);
+  if (!isOnline("android", target.device || "")) return null;
+  const phone = { id: app.id, name: app.name, target }, open = { id: app.id, name: app.name };
+  const r = await openIn(phone, url).catch(() => null);
+  if (!r) return null;
+  if (r.how !== "home") return { say: `Searching ${app.name} for "${q}".`, app: open };
+  const typed = await searchInApp(phone, q).then(() => true, () => false);
+  return { say: typed ? `Searched ${app.name} for "${q}".` : `I opened ${app.name}, but couldn't type in its search bar. Tap search and type "${q}".`, app: open, searched: typed };
+}
 
 // ---- screen control (the native apps): which app is in front, and may J.A.S.S.I work in it?
 const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -261,15 +285,17 @@ export const TOOLS = [
   {
     name: "web_search", kind: "link", app: "browser",
     description: "Search the web, YouTube, Amazon, maps etc. Opens the results.",
-    inputSchema: S({ q: str("search words"), engine: str("google | youtube | spotify | amazon | flipkart | wikipedia | github | reddit | maps | swiggy | zomato | blinkit | zepto | instagram") }, ["q"]),
-    title: a => `Search ${a.engine || "google"}: ${a.q}`,
+    inputSchema: S({ q: str("search words"), engine: str("google | youtube | spotify | amazon | flipkart | myntra | ajio | meesho | nykaa | tatacliq | jiomart | snapdeal | wikipedia | github | reddit | maps | swiggy | zomato | blinkit | zepto | instagram") }, ["q"]),
+    prep(a) { a.engine = String(a.engine || "google").toLowerCase().trim(); if (!SEARCH[a.engine]) a.engine = "google"; },
+    title: a => `Search ${SHOP_NAMES[a.engine] || a.engine}: ${a.q}`,
     check: a => need(a.q, "Search for what?"),
     async run(a) {
-      const url = (SEARCH[a.engine] || SEARCH.google)(encodeURIComponent(a.q));
+      const url = SEARCH[a.engine](encodeURIComponent(a.q)), shop = SHOP_NAMES[a.engine];
+      if (shop && !a.web) { const done = await shopSearch(a.engine, a.q, url); if (done) return done; }
       // On the phone, YouTube, Spotify, Blinkit… searches open in the app itself.
-      const inApp = a.engine && a.engine !== "google" && await openLinkOnPhone(url).catch(() => null);
+      const inApp = a.engine !== "google" && !a.web && await openLinkOnPhone(url).catch(() => null);
       if (inApp) return { say: `Here's ${inApp.name} for "${a.q}".`, app: { id: inApp.id, name: inApp.name } };
-      return { say: `Here's ${a.engine || "google"} for "${a.q}".`, open: url };
+      return { say: shop ? `Searching ${shop} for "${a.q}".` : `Here's ${a.engine} for "${a.q}".`, open: url };
     },
   },
   {
@@ -297,7 +323,7 @@ export const TOOLS = [
   {
     name: "open_app", kind: "link", app: "browser",
     description: "Open an app or website, the way a person would: the real app if it's installed on the user's device, otherwise the website in their browser. Always use this to open things (never a connection). Money, ID and password apps are blocked.",
-    inputSchema: S({ app: str("app or site name") }, ["app"]),
+    inputSchema: S({ app: str("app or site name"), web: { type: "boolean", description: "true only when the user asks for the website" } }, ["app"]),
     title: a => `Open ${a.app}`,
     check: a => {
       const t = String(a.app).toLowerCase().trim();
@@ -305,7 +331,7 @@ export const TOOLS = [
       need(findScreenApp(t) || siteFor(t), `I couldn't find "${a.app}" on your device or as a website.`);
     },
     async run(a) {
-      const t = String(a.app).toLowerCase().trim(), app = findScreenApp(t), url = siteFor(t);
+      const t = String(a.app).toLowerCase().trim(), app = a.web ? null : findScreenApp(t), url = siteFor(t);
       if (app && lockedReason(app)) throw new Oops(deviceSay("blocked_app"));
       if (app) {
         try {
@@ -314,7 +340,7 @@ export const TOOLS = [
         } catch (e) { if (!url) throw e; }      // device not reachable: the website still works
       }
       // A web address the phone has an app for (wa.me, instagram.com/direct/inbox, youtube.com/results…): open it in that app.
-      const inApp = url && await openLinkOnPhone(url).catch(() => null);
+      const inApp = url && !a.web && await openLinkOnPhone(url).catch(() => null);
       if (inApp) return { say: `Opening ${inApp.name}.`, app: { id: inApp.id, name: inApp.name } };
       return { say: `Opening ${a.app}.`, open: url };
     },
@@ -684,10 +710,10 @@ export function stepToCall(step) {
     case "timer": return ["set_timer", a.at ? { at: a.at, label: a.label } : { seconds: a.seconds, label: a.label }];
     case "reminder": return ["remind_me", { text: a.text, when: a.when || undefined }];
     case "note": return ["take_note", { text: a.text }];
-    case "search": return ["web_search", { q: a.q, engine: a.engine }];
+    case "search": return ["web_search", { q: a.q, engine: a.engine, ...(a.web ? { web: true } : {}) }];
     case "play": return ["play", { q: a.q, where: a.where }];
     case "directions": return ["directions", { to: a.to }];
-    case "open_app": return ["open_app", { app: a.app }];
+    case "open_app": return ["open_app", { app: a.app, ...(a.web ? { web: true } : {}) }];
     case "brief": return ["business_brief", {}];
     case "read_email": return ["read_email", {}];
     case "recall": return ["recall", { q: a.q }];
