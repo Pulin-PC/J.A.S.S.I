@@ -906,12 +906,14 @@ pub fn chat_call(app: &str, to: &str, video: bool, cancel: &AtomicBool) -> Res<C
         return Err("stale");
     }
     let name = chat_part(&win, "NavigationBar_HeaderViewButton").map(|h| text_of(&h, "AXDescription").replace(|c: char| matches!(c, '\u{200b}'..='\u{200f}'), "").trim().to_string()).unwrap_or(chat);
-    // WhatsApp shows a call in a window of its own: that window appearing is the only proof the call started.
-    let rang = |ms| until(ms, cancel, || Some(()).filter(|_| extra_windows(&app_el) > 0));
+    // WhatsApp shows a call in a window of its own: a new window appearing is the proof the call started. Newer
+    // WhatsApp gives that window the same identifier as the main one, so a window more than before counts too.
+    let before = all_windows(&app_el);
+    let rang = |ms| until(ms, cancel, || Some(()).filter(|_| extra_windows(&app_el) > 0 || all_windows(&app_el) > before));
     if !perform(&button, "AXPress") {
         return Err("not_clickable");
     }
-    let mut calling = rang(2000)?.is_some();
+    let mut calling = rang(3500)?.is_some();
     if !calling && header(&win) == plain(&name) && extra_windows(&app_el) == 0 {
         // The press didn't take (WhatsApp sometimes ignores it right after coming forward): one real click on the
         // same button, still that chat's own, then wait again.
@@ -921,6 +923,11 @@ pub fn chat_call(app: &str, to: &str, video: bool, cancel: &AtomicBool) -> Res<C
         }
     }
     Ok(CallOut { chat: name, calling, options: Vec::new() })
+}
+
+/// All of WhatsApp's windows, whatever they are called.
+fn all_windows(app: &Ax) -> usize {
+    children(&attr(app.0, "AXWindows")).len()
 }
 
 /// WhatsApp's windows other than its main one (a call, or a call that just ended).
