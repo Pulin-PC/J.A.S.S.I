@@ -4,7 +4,7 @@ One web app, three shells: **desktop** (macOS + Windows), **Android**, **iPhone*
 Each native app is a thin shell around the *same* web app (`public/`, served by the live site). The shell adds only what a browser can't do: screen control, the list of installed apps, sign-in through the system browser, real fingerprint, voice, alerts.
 
 - Shells live in `apps/desktop/`, `apps/android/`, `apps/ios/`. A shell never edits `server/`, `worker/`, `public/` or `brain/`.
-- The server and web side of this contract (routes, tools, guard, onboarding screens) is built on `main`. Until it lands, test a shell against a throwaway stub of §4.
+- The server side of this contract is live on `main` and on the live site: the sign-in hand-off (§3), `POST /api/device/pair` (signed in) → `{ deviceId, token }`, the device channel (§4), and `POST /api/device/apps` (the app scan). Test a shell against it, or against the address `npm start` prints.
 - Need a change to this contract? Don't work around it: say what you need and why.
 
 ## 1. Shell rules
@@ -30,10 +30,17 @@ Fields: `platform` (`"android" | "ios" | "macos" | "windows"`), `version` (shell
 | `setPolicy({ blockedApps })` | `{ ok }` | App ids the shell must never read or act in (§4). Kept on the device. |
 | `openExternal(url)` | `{ ok }` | System browser or auth session (Custom Tabs, ASWebAuthenticationSession, default browser). |
 | `biometric({ reason })` | `{ ok }` | Real fingerprint, face, Touch ID or Windows Hello. |
-| `listenStart({ lang })` / `listenStop()` | `{ ok }` | Native speech-to-text. Sends `speech` events. |
+| `listenStart({ lang, onDevice })` / `listenStop()` | `{ ok }` | Native speech-to-text. Sends `speech` events. `onDevice: true` (hands-free): recognise on the device when it can, so an always-on microphone never streams audio off the device. |
+| `bubble({ visible?, state?, text?, who? })` | `{ ok }` | Optional. The small floating J.A.S.S.I bubble that stays over other apps. `visible: true` shows it (also after the user binned it), `false` hides it. `text` + `who` (`"you"` live words, `"jassi"` the reply) show in a small caption beside it that never takes a click or focus and fades a few seconds after the last words (only while the bubble is shown). `state`: `"sleep"` (dim, waiting for “Jassi”), `"listening"`, `"thinking"`, `"speaking"`. Draggable; dragging it onto the bin that appears hides it and sends `bubble` `dismissed`. Never takes focus from the app the user is in. iPhone: a Live Activity instead (iOS allows no window over other apps). |
+| `wake({ on, words })` | `{ ok }` | Optional, later. A dedicated on-device wake-word engine (Picovoice). Until a shell has it, the web app spots “Jassi” in `listenStart` transcripts. |
 | `speak({ text, lang })` / `speakStop()` | `{ ok }` | Native text-to-speech. |
 | `notify({ title, body })` | `{ ok }` | System notification. |
 | `stop()` | `{ ok }` | Abort any running screen action now. |
+| `openApp({ name, id?, packages?, url?, search? })` | `{ ok, how, id, name }` | Optional (Android). Open an installed app without screen control; `search` opens `url` inside it. `how`: `app`, `link` (the app took the link) or `home`. `not_installed` when it isn't there. |
+| `navigate({ to, mode })` | `{ ok, how, location, permission? }` | Optional (Android). Start Google Maps turn-by-turn navigation (`how: "maps"`), or directions in the browser (`"web"`). |
+| `clock({ action, … })` | `{ ok, verified? }` | Optional (Android). The phone's own Clock app: `set` (hour, minute, days, label), `dismiss`, `snooze`, `show`, `timer`. `verified` only when Android's next-alarm time shows the change. |
+| `reminders({ set?, remove? })` | `{ ok, scheduled, exact, notifications }` | Optional (Android). Scheduled notifications that fire with the app closed and after a restart. |
+| `messages({ watch?, reply?, quiet? })` | `{ ok, items }` | Optional (Android). New message notifications; replies from `watch`ed chats are kept for 3 days. Needs notification access. |
 
 Events, shell → web: `window.dispatchEvent(new CustomEvent("jassi-native", { detail }))`.
 
@@ -42,9 +49,11 @@ Events, shell → web: `window.dispatchEvent(new CustomEvent("jassi-native", { d
 | `permission` | `permissions` (same shape as above) | A permission changed. While the web app is in front, check once a second so setup moves on by itself. |
 | `speech` | `text`, `final` | Words heard so far (send partial results). |
 | `speech-end` | `error?` | Listening stopped. |
+| `bubble` | `action`: `"tap"` or `"dismissed"` | The user tapped the bubble (talk now / stop), or dragged it to the bin. |
 | `auth` | `url` | A `jassi://auth…` link opened the app. Queue it until the page has loaded. |
 | `ask` | `text` | Words handed in from outside the app (Siri / Shortcuts, a share sheet, a global hotkey). Queue it until the page has loaded. |
 | `stopped` | `by: "user"` | The user pressed Stop, or took over the mouse/keyboard/screen. |
+| `message` | `app`, `from`, `text`, `at` | A new message from a chat J.A.S.S.I is waiting to hear back from (`messages` `watch`). |
 
 ## 3. Sign-in
 
@@ -70,6 +79,8 @@ This runs in native code, not in WebView JavaScript, so it keeps working while a
 | `screen_act` | `{ action: "tap" | "type" | "scroll" | "back" | "home" | "key", n?, text?, dir?, key? }` | `{ done: true }` |
 | `open_app` | `{ id }` | `{ done: true }` |
 | `list_apps` | `{}` | same as `listApps()` |
+| `contacts` | `{ name }` | `{ matches: [{ name, numbers: [{ number, label, primary? }] }] }`. Only people whose name matches, at most 12. Android and Mac; asks for contacts permission the first time (`contacts_permission` until given); Windows answers `unsupported`. No screen involved, so no banner. Never stored or logged. |
+| `chat_call` | `{ app: "whatsapp", to, video }` | `{ chat, calling, options }`. Mac: opens the chat with exactly that name and presses its own call button. Other shells answer `unknown_op` / `unsupported` and the server does it with screen steps. |
 
 Safety the shell enforces in native code, whatever the server asks:
 

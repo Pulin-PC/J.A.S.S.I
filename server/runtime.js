@@ -18,8 +18,12 @@ const base = {
   diary() {},        // write one diary entry
   readDiary() { return []; },  // [{file, text}] for recent days
   diaryToday() { return []; },
-  runScript: null,   // free-form Code Mode (Node only)
+  logAdd() {},       // event log (server/eventlog.js): store cleaned events
+  logRead() { return []; },    // newest first: ({ limit }) -> [{ts, kind, turn, data}]
+  logClear() {},
+  runScript: null,   // free-form Code Mode (server/sandbox.js), set by each host
   google: null,      // real Google Calendar / Gmail (Cloudflare, when connected)
+  deviceHub: null,   // makeDeviceHub(): the line to the native apps for screen control (server/device.js)
   me: { name: "You", role: "owner" },
   host: "node",
 };
@@ -34,17 +38,35 @@ export const clock = () => new Date().toLocaleTimeString("en-GB", { timeZone: TZ
 export const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit", hour12: true });
 
 export const DEFAULT_SETTINGS = { apps: {}, autoPayUnder: 5000, dailyCap: 10000 };
-export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], lastOrder: null, orders: [],
-  settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false, brainUsed: { date: today(), count: 0 } });
+export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], sent: [], cancelled: [], lastOrder: null, orders: [],
+  settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false });
+
+// ---------------------------------------------------------------- who may see what
+// Every request runs as one device and one page (server/device.js sets the resolver). What a request starts belongs
+// to it: its "needs your OK" card, its action cards, its timers. A paired device sees only its own; a plain browser
+// page sees only its own. Only things nobody asked from a device (your own AI app through /mcp) go to every page.
+let scopeOf = () => ({ device: "", page: "" });
+export const setScopeOf = f => { scopeOf = f; };
+export const hereScope = () => scopeOf();
+export function sees(viewer = {}, to) {
+  if (!to || (!to.device && !to.page)) return true;
+  return to.device ? viewer.device === to.device : viewer.page === to.page;
+}
+// Started by a request, so shown only where it was asked. Everything else (diary, calendar, brain on/off) is the account's.
+const SCOPED = new Set(["action", "approval", "approval_done", "codemode", "thinking", "timer", "report"]);
 
 // ---------------------------------------------------------------- live event bus
 export function makeBus() {
-  const clients = new Set();   // each: { send(text) } -> false when the client is gone
+  const clients = new Set();   // each: { send(text), device?, page? } -> send returns false when the client is gone
   return {
     add(c) { clients.add(c); return () => clients.delete(c); },
-    emit(type, data) {
+    emit(type, data, to) {
+      if (to === undefined && SCOPED.has(type)) to = scopeOf();
       const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-      for (const c of clients) { try { if (c.send(msg) === false) clients.delete(c); } catch { clients.delete(c); } }
+      for (const c of clients) {
+        if (!sees(c, to)) continue;
+        try { if (c.send(msg) === false) clients.delete(c); } catch { clients.delete(c); }
+      }
     },
     get size() { return clients.size; },
   };
@@ -55,28 +77,34 @@ export function makeApprovals(bus) {
   const pending = new Map();
   let seq = 0;
   return {
-    request({ level, title, detail, tool, args, origin, reason }) {
+    request({ level, title, detail, tool, args, origin, reason, onId, edit }) {
       const id = "ok_" + (++seq) + "_" + Date.now().toString(36);
-      const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: 60000 };
+      onId?.(id);
+      // `edit`: the fields you may change on the card before saying yes (an email); you get longer to read it.
+      const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: edit ? 300000 : 60000, ...(edit ? { edit } : {}) };
+      const to = scopeOf();   // asked here: only here can see it or answer it
       return new Promise(resolve => {
         const finish = (yes, why) => {
           if (!pending.has(id)) return;
           clearTimeout(timer); pending.delete(id);
-          bus.emit("approval_done", { id, yes, why });
+          bus.emit("approval_done", { id, yes, why }, to);
           resolve(yes);
         };
         const timer = setTimeout(() => finish(false, "timed out"), item.timeoutMs);
-        pending.set(id, { item, finish });
-        bus.emit("approval", item);
+        pending.set(id, { item, finish, to });
+        bus.emit("approval", item, to);
       });
     },
-    answer(id, yes) {
+    // `from`: the device and page answering. Another device's question can't be answered from here (a test or the
+    // server itself answers without one).
+    answer(id, yes, why, from, edits) {
       const p = pending.get(id);
-      if (!p) return false;
-      p.finish(!!yes, yes ? "approved" : "declined");
+      if (!p || (from && !sees(from, p.to))) return false;
+      if (yes && p.item.edit && edits) for (const k of Object.keys(p.item.edit)) if (typeof edits[k] === "string") p.item.args[k] = edits[k].slice(0, 20000);
+      p.finish(!!yes, why || (yes ? "approved" : "declined"));
       return true;
     },
-    list() { return [...pending.values()].map(p => p.item); },
+    list(viewer) { return [...pending.values()].filter(p => !viewer || sees(viewer, p.to)).map(p => p.item); },
   };
 }
 

@@ -5,3 +5,5 @@ data/diary/
 .DS_Store
 .wrangler/
 .dev.vars
+data/log/
+data/google.json

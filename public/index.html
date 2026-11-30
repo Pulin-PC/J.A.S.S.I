@@ -40,29 +40,52 @@
     </div>
   </div>
   <div class="pills">
-    <span class="pill on" id="pill-guard"><b></b>Safety guard on</span>
-    <span class="pill" id="pill-brain"><b></b>Brain</span>
-    <span class="pill on" id="pill-mcp"><b></b>MCP ready</span>
-    <span class="pill" id="pill-live"><b></b>Live</span>
+    <span class="pill on" id="pill-guard" title="Money and messages to other people always ask you first. Bank and UPI apps stay locked."><b></b>Safety guard on</span>
+    <span class="pill" id="pill-brain" title="The AI that handles open questions and new tasks"><b></b>AI brain</span>
+    <span class="pill on" id="pill-mcp" title="Other AI apps (like Claude) can use J.A.S.S.I's tools, with the same safety guard. Link in Settings, AI apps."><b></b>AI apps ready</span>
+    <span class="pill" id="pill-live" title="Updates show up here the moment they happen"><b></b>Connecting…</span>
   </div>
   <div class="top-right">
-    <button class="ghost" id="btn-brief" title="Today's business brief">Brief</button>
+    <button class="ghost" id="btn-brief" title="Your business today: sales, cash, payments due and 3 next steps">Today</button>
     <button class="ghost icon" id="btn-settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.7 7.7 0 0 0-1.7-1l-.4-2.7h-4l-.4 2.7a7.7 7.7 0 0 0-1.7 1l-2.5-1-2 3.5L4.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.7 7.7 0 0 0 1.7 1l.4 2.7h4l.4-2.7a7.7 7.7 0 0 0 1.7-1l2.5 1 2-3.5zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></button>
     <button class="avatar" id="btn-me" title="Your account" aria-label="Your account"></button>
-    <button class="ghost icon" id="btn-voice" title="Talk back: on" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" fill="currentColor"/></svg></button>
-    <div class="clock"><div id="clock-time">--:--</div><div id="clock-date">---</div></div>
+    <button class="ghost icon" id="btn-voice" title="Talk back: on" aria-label="Read replies out loud" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" fill="currentColor"/></svg></button>
+    <div class="clock" aria-hidden="true"><div id="clock-time">--:--</div><div id="clock-date">---</div></div>
   </div>
 </header>
 
 <main class="grid">
   <!-- LEFT -->
   <section class="col left">
-    <div class="panel" id="panel-apps">
-      <h2><span>01</span>Your apps</h2>
-      <ul id="apps" class="apps"></ul>
+    <div class="panel grow tabbed" id="panel-tabs">
+      <div class="ltabs" role="tablist" aria-label="Your apps, schedule and diary">
+        <button type="button" role="tab" class="ltab" id="tab-btn-apps" data-tab="apps" aria-controls="tab-apps" aria-selected="true">Your apps</button>
+        <button type="button" role="tab" class="ltab" id="tab-btn-schedule" data-tab="schedule" aria-controls="tab-schedule" aria-selected="false" tabindex="-1">Schedule <i class="tab-count" id="count-schedule"></i></button>
+        <button type="button" role="tab" class="ltab" id="tab-btn-diary" data-tab="diary" aria-controls="tab-diary" aria-selected="false" tabindex="-1">Diary <i class="tab-count" id="count-diary"></i></button>
+      </div>
+      <div class="tab-body" id="tab-apps" role="tabpanel" aria-labelledby="tab-btn-apps">
+        <ul id="apps" class="apps"></ul>
+      </div>
+      <div class="tab-body" id="tab-schedule" role="tabpanel" aria-labelledby="tab-btn-schedule" hidden>
+        <button type="button" class="mini sch-new" id="sch-new" aria-expanded="false" aria-controls="sch-add">＋ Add</button>
+        <form id="sch-add" class="sch-add" autocomplete="off" hidden>
+          <select name="kind" aria-label="What to add"><option value="reminder">Reminder</option><option value="event">Event</option><option value="alarm">Alarm</option></select>
+          <input name="title" type="text" placeholder="Remind me to…" aria-label="Name" maxlength="200">
+          <input name="when" type="datetime-local" aria-label="When">
+          <button class="mini" type="submit">Add</button>
+        </form>
+        <p id="sch-note" class="tab-note"></p>
+        <ul id="upcoming" class="upcoming"><li class="empty">Nothing yet</li></ul>
+        <h4 id="sent-head" class="sent-head" hidden>Sent · replies</h4>
+        <ul id="sent" class="upcoming sent"></ul>
+      </div>
+      <div class="tab-body" id="tab-diary" role="tabpanel" aria-labelledby="tab-btn-diary" hidden>
+        <div class="tab-note" id="diary-path"></div>
+        <ol id="diary" class="diary"></ol>
+      </div>
     </div>
     <div class="panel" id="panel-money">
-      <h2><span>02</span>Money</h2>
+      <h2><span>01</span>Money</h2>
       <div class="money">
         <svg viewBox="0 0 120 120" class="gauge">
           <circle cx="60" cy="60" r="50" class="g-bg"/>
@@ -80,10 +103,6 @@
         <div><i class="dot r"></i>Bank &amp; UPI apps · <b>locked</b></div>
       </div>
       <button class="ghost wide" id="btn-attack" title="Pretend the AI read a scam email and tries to pay">Test the guard: scam email tries to pay</button>
-    </div>
-    <div class="panel" id="panel-next">
-      <h2><span>03</span>Coming up</h2>
-      <ul id="upcoming" class="upcoming"><li class="empty">Nothing yet</li></ul>
     </div>
   </section>
 
@@ -122,10 +141,10 @@
       <div class="heard" id="heard"><span class="hint">Tap the core or press <kbd>Space</kbd> and talk. Or type below.</span></div>
       <div class="reply" id="reply"></div>
       <form class="cmd" id="cmd" autocomplete="off">
-        <button type="button" class="mic" id="mic" title="Talk (Space)"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z" fill="currentColor"/></svg></button>
-        <input id="cmd-in" placeholder="Tell me what to do…" aria-label="Command">
-        <label class="sim" title="Types your words one by one, like speech, so you can watch steps run mid-sentence"><input type="checkbox" id="sim" checked><span>Like voice</span></label>
-        <button class="go" type="submit">Go</button>
+        <button type="button" class="mic" id="mic" title="Talk (or press Space)" aria-label="Talk"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z" fill="currentColor"/></svg></button>
+        <input id="cmd-in" placeholder="Tell me what to do…" aria-label="Tell me what to do">
+        <label class="sim" title="Sends your typed words one by one, like speech, so safe steps start before you finish"><input type="checkbox" id="sim" checked><span>Act as I type</span></label>
+        <button class="go" type="submit" title="Do it (Enter)">Go</button>
       </form>
     </div>
     <div class="stats">
@@ -139,18 +158,8 @@
   <!-- RIGHT -->
   <section class="col right">
     <div class="panel grow" id="panel-feed">
-      <h2><span>04</span>What I'm doing</h2>
+      <h2><span>02</span>What I'm doing</h2>
       <ol id="feed" class="feed"></ol>
-    </div>
-    <div class="panel" id="panel-code">
-      <h2><span>05</span>Code Mode <em id="code-meta"></em></h2>
-      <pre id="code" class="code"><span class="c-dim">// When you ask for several things at once, I write one
-// small script and run every step in it, in a sandbox.
-// Each step still goes through the safety guard.</span></pre>
-    </div>
-    <div class="panel" id="panel-diary">
-      <h2><span>06</span>Diary <em id="diary-path"></em></h2>
-      <ol id="diary" class="diary"></ol>
     </div>
   </section>
 </main>
@@ -161,6 +170,7 @@
     <div class="ok-head"><span class="ok-tag" id="ok-tag">Needs your OK</span><span class="ok-timer" id="ok-timer">60</span></div>
     <h3 id="ok-title"></h3>
     <p id="ok-detail"></p>
+    <div id="ok-edit" class="ok-edit" hidden></div>
     <p class="ok-why" id="ok-why"></p>
     <div class="ok-actions" id="ok-confirm">
       <button class="btn no" id="ok-no">No</button>

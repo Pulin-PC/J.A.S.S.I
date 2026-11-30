@@ -1,0 +1,181 @@
+# Builds the Mac and Windows apps from the native-desktop branch and attaches them to a release, with the files
+# installed apps update from: a signed .app.tar.gz (Mac), the installer (Windows), a .sig for each, and latest.json.
+# release.sh runs it for you (or: gh workflow run desktop-release.yml -f tag=v0.2.0).
+#
+# Updates are signed with the updater key (secrets TAURI_SIGNING_PRIVATE_KEY / _PASSWORD). Installed apps carry the
+# matching public key (tauri.conf.json) and refuse anything it didn't sign.
+#
+# Windows signing (free, via SignPath Foundation) switches on once these are set in
+# Settings -> Secrets and variables -> Actions:
+#   secret   SIGNPATH_API_TOKEN
+#   variable SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG
+# Until then the Windows installer is built unsigned, as before.
+# Each signing request needs approving on signpath.io while the job waits.
+name: Desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the installers to
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  SIGN_WINDOWS: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+  # SHA-1 of the certificate Mac releases are signed with. Any other and installed Macs lose their permissions.
+  MAC_SIGNER: "d2d8abe3af0a803f08db42147f16970e19396654"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":true}}'
+            built: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            name: JASSI-macos.dmg
+          - os: windows-latest
+            args: --bundles nsis
+            built: target/release/bundle/nsis/*.exe
+            name: JASSI-windows-setup.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: native-desktop
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # An app's version must match the release, or installed apps would keep offering the same update.
+      - run: |
+          v=$(node -p "require('./tauri.conf.json').version")
+          [ "v$v" = "${{ inputs.tag }}" ] || { echo "tauri.conf.json says $v but the release is ${{ inputs.tag }}"; exit 1; }
+
+      # Mac: every release carries the same certificate (apps/desktop/dev/release-signing.sh made it once), so macOS
+      # sees an update as the same app and keeps its permissions. Never ship an ad hoc build.
+      - if: runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.MAC_SIGN_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_SIGN_P12_PASSWORD }}
+        run: |
+          [ -n "$P12" ] || { echo "Secret MAC_SIGN_P12 is missing: run apps/desktop/dev/release-signing.sh"; exit 1; }
+          kc="$RUNNER_TEMP/sign.keychain-db"; kcpw=$(openssl rand -hex 16)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/sign.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          echo "APPLE_SIGNING_IDENTITY=J.A.S.S.I Release Signing" >> "$GITHUB_ENV"
+
+      # Unsigned path: Windows until SignPath is configured. (Mac is signed above.)
+      - if: runner.os == 'macOS' || env.SIGN_WINDOWS != 'true'
+        run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
+      - if: runner.os == 'macOS' || env.SIGN_WINDOWS != 'true'
+        run: cp ${{ matrix.built }} "${{ matrix.name }}"
+
+      - if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app)
+          codesign --verify --strict --deep "$app"
+          req=$(codesign -d -r- "$app" 2>&1); echo "$req"
+          echo "$req" | grep -qiF "certificate leaf = H\"$MAC_SIGNER\"" || { echo "Not signed with the release certificate"; exit 1; }
+
+      # Signed Windows path: sign the app exe, bundle the installer around it, then sign the installer.
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        run: npx --yes @tauri-apps/cli@2 build --no-bundle
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        id: upload-app
+        uses: actions/upload-artifact@v7
+        with:
+          path: apps/desktop/target/release/jassi.exe
+          archive: false
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-app.outputs.artifact-id }}
+          skip-decompress: true
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-app
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        run: |
+          cp ../../signed-app/jassi.exe target/release/jassi.exe
+          npx --yes @tauri-apps/cli@2 bundle --bundles nsis
+          cp target/release/bundle/nsis/*.exe ../../unsigned-setup.exe
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        id: upload-setup
+        uses: actions/upload-artifact@v7
+        with:
+          path: unsigned-setup.exe
+          archive: false
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
+          skip-decompress: true
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-setup
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        run: cp ../../signed-setup/unsigned-setup.exe "${{ matrix.name }}"
+
+      # The update files, each with its signature.
+      - if: runner.os == 'macOS'
+        run: |
+          cp target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz JASSI-macos.app.tar.gz
+          cp target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig JASSI-macos.app.tar.gz.sig
+          echo "UPDATE_FILES=JASSI-macos.app.tar.gz JASSI-macos.app.tar.gz.sig" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          npx --yes @tauri-apps/cli@2 signer sign "${{ matrix.name }}"
+          echo "UPDATE_FILES=${{ matrix.name }}.sig" >> "$GITHUB_ENV"
+
+      - run: gh release upload "$TAG" "${{ matrix.name }}" $UPDATE_FILES --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+
+  # latest.json: what installed Mac and Windows apps read to find an update (tauri.conf.json -> plugins.updater).
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "*.sig" -D sigs
+          notes=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body -q .body)
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          mac=$(cat sigs/JASSI-macos.app.tar.gz.sig); win=$(cat sigs/JASSI-windows-setup.exe.sig)
+          jq -n --arg v "${TAG#v}" --arg notes "$notes" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg base "$base" --arg mac "$mac" --arg win "$win" '{
+            version: $v, notes: $notes, pub_date: $date,
+            platforms: {
+              "darwin-aarch64": { url: ($base + "/JASSI-macos.app.tar.gz"), signature: $mac },
+              "darwin-x86_64": { url: ($base + "/JASSI-macos.app.tar.gz"), signature: $mac },
+              "windows-x86_64": { url: ($base + "/JASSI-windows-setup.exe"), signature: $win }
+            } }' > latest.json
+          cat latest.json
+          gh release upload "$TAG" latest.json -R "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
