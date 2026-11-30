@@ -61,7 +61,9 @@ const computer = (() => {   // this computer as one of your devices: an id made 
 })();
 let relay = null, access = null;
 const account = makeAccount({ file: path.join(DATA, "account.json"), redirect: `http://localhost:${PORT}/auth/account/callback`, home: rt.origin + "/",
-  onChange: () => { account.signedIn ? (relay?.start(), access?.start()) : (relay?.stop(), access?.stop()); rt.bus.emit("brain", {}); } });
+  onChange: async () => { account.signedIn ? (relay?.start(), access?.start(), logSync?.start()) : (relay?.stop(), access?.stop(), logSync?.stop());
+    try { if (account.signedIn) await access.check(); } catch {} refreshMe?.(); rt.bus.emit("brain", {}); } });
+let logSync = null;
 access = (await import("./access.js")).makeAccess({ account, log: m => console.log("  [access]", m) });
 // Your phone, over the relay, gets the same API plus the sign-in requests (so the owner can approve from the phone).
 const relayApi = async (method, pathname, body, headers, query) => {
@@ -72,6 +74,22 @@ const relayApi = async (method, pathname, body, headers, query) => {
 };
 relay = makeRelay({ account, api: relayApi, log: m => console.log("  [relay]", m),
   me: { id: computer.id, platform: process.platform === "win32" ? "windows" : "macos", name: (process.env.JASSI_COMPUTER_NAME || (await import("node:os")).hostname()).replace(/\.local$/, "").slice(0, 60) } });
+// A copy of the event log goes to J.A.S.S.I's cloud to improve J.A.S.S.I (server/logsync.js). The diary never does.
+const { LOG_DIR } = await import("./store.js");
+logSync = (await import("./logsync.js")).makeLogSync({ account, access, logDir: LOG_DIR, bookmark: path.join(DATA, "log-sent.json"), deviceId: computer.id, log: m => console.log("  [logs]", m) });
+{ const clearHere = rt.logClear; rt.logClear = () => { clearHere(); logSync.clearCloud(); }; }   // "clear my log" clears both copies
+
+// The profile the app shows is the person signed in to J.A.S.S.I on this computer: their Google name, email and
+// picture, "Owner" or "Invited". Before anyone signs in it is just "You". (It used to show the demo data's name to everyone.)
+const me = rt.me;
+function refreshMe() {
+  const u = account.signedIn ? account.user : null;
+  Object.assign(me, { name: u?.name || (u?.email ? u.email.split("@")[0] : ""), email: u?.email || "", picture: u?.picture || "",
+    role: !u || access.me.owner ? "owner" : "member", local: true });
+}
+refreshMe();
+setInterval(refreshMe, 10e3);   // picks up the owner/invited answer once the cloud has said
+
 const accountInfo = () => ({ signedIn: account.signedIn, user: account.user, relay: { on: relay.on, live: relay.live }, computer: computer.id, access: access.me.access, owner: access.me.owner, pending: access.pending });
 
 // Ears for devices whose own engine can't listen (the Windows app): ElevenLabs speech-to-text (server/voice.js).
@@ -130,7 +148,7 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/auth/account/start") return send(await account.start(url.searchParams));
       if (url.pathname === "/auth/account/callback") return send(await account.callback(url.searchParams));
     }
-    if (url.pathname === "/api/account") { if (account.signedIn) await access.check(); return json(200, accountInfo()); }
+    if (url.pathname === "/api/account") { if (account.signedIn) await access.check(); refreshMe(); return json(200, accountInfo()); }
     // Sign-in requests (the owner sees them all and decides; everyone else sees only their own state).
     if (url.pathname === "/api/access" && req.method === "GET") return json(200, await access.list());
     if (url.pathname === "/api/access/decide" && req.method === "POST") {
@@ -178,7 +196,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  MCP endpoint          →  ${local}/mcp`);
   console.log(`  Diary                 →  ${rt.diaryLabel}`);
   console.log(`  Phone link            →  ${account.signedIn ? "on · signed in as " + account.user.email : "off (sign in under Settings to reach this computer from your phone)"}`);
-  if (account.signedIn) { relay.start(); access.start(); }
+  if (account.signedIn) { relay.start(); access.start(); logSync.start(); }
   if (process.env.JASSI_BRAIN === "off") return console.log("  Brain                 →  off (JASSI_BRAIN=off)\n");
   console.log("  Brain                 →  starting Claude Code…\n");
   // Same idea as the JARVIS dashboard: one warm Claude Code process is the brain.

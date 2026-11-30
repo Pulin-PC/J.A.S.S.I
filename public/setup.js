@@ -411,10 +411,23 @@ export function openSettings(tab = "account") {
   if (tab === "ai") { el.onclick = el.onchange = null; return aiApps(el, S); }
   if (tab === "data") el.innerHTML = `
     <div class="set-row"><span>Today's diary<small>Every action I took, as a markdown note (works in Obsidian). ${esc(S.diaryDir || "")}</small></span><a class="mini" href="/api/diary.md" download="jassi-diary.md">Download</a></div>
+    <div class="set-row"><span>Event log<small>What you said, what I said and did, and what broke: text only, never audio. Kept on this computer to find problems.</small></span>
+      <label class="switch"><input type="checkbox" id="st-keeplog" ${S.settings?.keepLog !== false ? "checked" : ""}><i></i></label></div>
+    <div class="set-row"><span>Share the event log to improve J.A.S.S.I<small>A copy goes to J.A.S.S.I's cloud, under your account, to train and improve J.A.S.S.I. Never audio, never your diary (the diary stays on this computer).</small></span>
+      <label class="switch"><input type="checkbox" id="st-sharelog" ${S.settings?.shareLog !== false ? "checked" : ""}><i></i></label></div>
+    <div class="set-row"><span>Your event log<small>Download it, or clear it here and in the cloud.</small></span><span><a class="mini" href="/api/log.jsonl" download="jassi-log.jsonl">Download</a> <button class="mini danger" id="st-clearlog">Clear</button></span></div>
     <div class="set-row"><span>Start over with fresh demo data<small>Clears orders, payments, events and timers. Keeps your apps and money rules.</small></span><button class="mini danger" id="st-reset">Reset</button></div>`;
+  el.onchange = async e => {
+    if (e.target.id === "st-keeplog") { await post("/api/settings", { keepLog: e.target.checked }); await ctx.refresh(); }
+    if (e.target.id === "st-sharelog") { await post("/api/settings", { shareLog: e.target.checked }); await ctx.refresh(); }
+  };
   el.onclick = async e => {
     if (e.target.id === "st-rerun") { closeSettings(); openOnboarding(1); }
     if (e.target.id === "st-signout" && native) { e.preventDefault(); await ctx.unpair(); location.href = "/auth/logout"; }
+    if (e.target.id === "st-clearlog") {
+      if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Tap again to clear"; return; }
+      await post("/api/log/clear"); ctx.toast("Cleared", "Your event log is cleared here and in the cloud."); e.target.textContent = "Cleared"; e.target.dataset.sure = "";
+    }
     if (e.target.id === "st-reset") {
       if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Tap again to reset"; return; }
       await post("/api/reset"); await ctx.refresh(); ctx.toast("Fresh start", "Demo data is reset."); e.target.textContent = "Done"; e.target.dataset.sure = "";
