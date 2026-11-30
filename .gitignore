@@ -6,3 +6,4 @@ data/diary/
 .wrangler/
 .dev.vars
 data/log/
+data/google.json

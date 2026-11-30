@@ -21,6 +21,7 @@ rt.checkReleases = true;   // tell paired apps about new J.A.S.S.I versions (ser
 rt.runScript = (await import("./sandbox.js")).runScript;   // Code Mode (server/isolate.js)
 const { api } = await import("./api.js");
 const { tokenOk, bearer } = await import("./brain.js");
+const { DATA } = await import("./store.js");
 
 const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -32,6 +33,24 @@ rt.brainToken = process.env.BRAIN_TOKEN || crypto.randomBytes(24).toString("hex"
 const brainBus = makeBus();
 rt.brainLink = { count: () => brainBus.size, send: q => brainBus.emit("ask", q) };
 rt.origin = `http://localhost:${PORT}`;   // where connected apps send the browser back after sign-in
+
+// Real Google Calendar + Gmail, signed in on this computer only (server/localgoogle.js). Off until a Google
+// "Desktop app" client is set in .env: the tiles then say "being set up", exactly as before.
+let google = null;
+if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+  const { makeLocalGoogle } = await import("./localgoogle.js");
+  google = makeLocalGoogle({ clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET, file: path.join(DATA, "google.json"),
+    redirect: process.env.GOOGLE_REDIRECT || `http://127.0.0.1:${PORT}/auth/google/callback`, home: rt.origin + "/" });
+  rt.google = google.api;
+}
+
+// The same page rules the hosted site sent: only our own scripts, no framing, no sniffing.
+const SECURITY_HEADERS = {
+  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
 
 // Only this dashboard and local apps may use the API: a web page you visit must not drive J.A.S.S.I on your computer.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -53,7 +72,15 @@ function stream(req, res, bus, hello, viewer = {}) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  const send = r => { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); res.end(r.body); };
+  const json = (status, obj) => send({ status, type: "application/json", body: JSON.stringify(obj) });
   try {
+    // Google sign-in for Calendar and Gmail: the browser leaves for Google and comes back to this computer.
+    if (google && req.method === "GET" && LOOPBACK.has(url.hostname)) {
+      if (url.pathname === "/auth/google/start") return send(await google.start(url.searchParams));
+      if (url.pathname === "/auth/google/callback") return send(await google.callback(url.searchParams));
+    }
     if ((url.pathname.startsWith("/api/") || url.pathname === "/mcp") && !trusted(req, url)) { res.writeHead(403, { "content-type": "application/json" }); return res.end('{"error":"forbidden"}'); }
     if (url.pathname === "/api/events") return stream(req, res, rt.bus, { at: Date.now() }, viewerOf(url.searchParams.get("device"), url.searchParams.get("page")));
     if (url.pathname === "/api/brain/listen") {
@@ -62,6 +89,12 @@ const server = http.createServer(async (req, res) => {
       await stream(req, res, brainBus, { at: Date.now() });
       return rt.bus.emit("brain", { on: brainBus.size > 0 });
     }
+    if (url.pathname === "/api/google/disconnect" && req.method === "POST") {
+      let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
+      return json(200, google ? await google.disconnect(b.which) : { ok: true });
+    }
+    // Native apps ask for a ticket before opening the browser; on your own computer there is nobody else to tell apart.
+    if (url.pathname === "/api/auth/ticket") return json(200, { ticket: "local" });
     if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/auth/mcp/callback") {
       const r = await api(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams);
       if (r) { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); return res.end(r.body); }

@@ -7,12 +7,15 @@ import { makeDeviceHub } from "./device.js";
 import { record, KEEP_DAYS } from "./eventlog.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const DATA = path.join(ROOT, "data");
+// Where this person's files live. Inside an installed app the code folder is read-only, so the app points
+// JASSI_DATA at its own data folder; the built-in demo data always comes from the code folder.
+export const DATA = process.env.JASSI_DATA || path.join(ROOT, "data");
 export const DIARY_DIR = process.env.JASSI_DIARY || path.join(DATA, "diary");
 const STATE_FILE = path.join(DATA, "state.json");
 export const LOG_DIR = process.env.JASSI_LOG || path.join(DATA, "log");
 
-export const demo = JSON.parse(fs.readFileSync(path.join(DATA, "demo.json"), "utf8"));
+fs.mkdirSync(DATA, { recursive: true });
+export const demo = JSON.parse(fs.readFileSync(path.join(ROOT, "data", "demo.json"), "utf8"));
 export const state = (() => {
   try { return { ...freshState(), ...JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) }; } catch { return freshState(); }
 })();
