@@ -152,7 +152,7 @@ pub fn jn_pair(app: AppHandle, webview: Webview, shell: State<Shell>, args: Pair
         return fail("bad_args");
     }
     let pairing = Pairing { server, device_id: args.device_id, token: args.token };
-    if !store::save_pairing(&pairing) {
+    if !store::save_pairing(&app, &pairing) {
         return fail("storage");
     }
     shell::resume(&app, pairing);

@@ -52,7 +52,7 @@ pub struct Shell {
     last_link: Mutex<Option<(String, Instant)>>,
     /// Apps that are never read or acted in (`setPolicy`). Also saved in the app's data folder.
     pub policy: RwLock<Policy>,
-    /// Paired with a server (the token itself stays in the Keychain / Credential Manager).
+    /// Paired with a server (the token itself stays in store.rs's secret storage).
     pub paired: Mutex<bool>,
     /// Bumped to stop the running device-channel loop.
     pub channel: AtomicU64,
@@ -140,10 +140,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = app.deep_link().register_all(); // dev builds have no installer to register jassi://
 
     *app.state::<Shell>().policy.write().unwrap() = Policy::new(store::load_blocked(&handle));
-    // The Keychain may ask the user before it hands the token over, so never wait for it on the main thread.
+    // Secure storage can be slow to answer, so never wait for it on the main thread.
     let restore = handle.clone();
     std::thread::spawn(move || {
-        if let Some(pairing) = store::load_pairing() {
+        if let Some(pairing) = store::load_pairing(&restore) {
             resume(&restore, pairing);
         }
     });
@@ -161,7 +161,7 @@ pub fn resume(app: &AppHandle, pairing: store::Pairing) {
 /// Unpair: stop the channel and forget the token.
 pub fn forget(app: &AppHandle) {
     channel::stop(app);
-    store::forget_pairing();
+    store::forget_pairing(app);
     *app.state::<Shell>().paired.lock().unwrap() = false;
 }
 

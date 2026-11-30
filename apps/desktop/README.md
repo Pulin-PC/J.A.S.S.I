@@ -63,7 +63,7 @@ The app lands in `~/Library/Caches/jassi/desktop-target/debug/bundle/macos/J.A.S
 | `src/policy.rs` | Every safety rule as plain logic, with unit tests |
 | `src/channel.rs`, `src/ops.rs` | The device channel (long-poll loop with back-off) and the guard around each screen action |
 | `src/banner.rs`, `ui/` | The only two native screens: start / "Can't reach J.A.S.S.I." and the "J.A.S.S.I is working · Stop" banner |
-| `src/store.rs` | The pairing token (Keychain / Windows Credential Manager) and the locked-apps list |
+| `src/store.rs` | The pairing token (a private file on Mac, Windows Credential Manager) and the locked-apps list |
 | `src/platform/macos*.rs` | macOS: Accessibility API + CGEvent, Touch ID, Apple Speech, alerts |
 | `src/platform/win*.rs` | Windows: UI Automation + SendInput, Windows Hello, Windows speech, alerts |
 | `dev/` | A throwaway stub server and test tools. Dev only, never shipped |
@@ -81,7 +81,7 @@ Whatever the server asks:
 3. **System settings, permission prompts, sign-in prompts, installers and J.A.S.S.I's own window** are never acted on.
 4. While an action runs, an always-on-top **"J.A.S.S.I is working · Stop"** banner shows. Stop, the shortcut **Control + Option + Esc** (Ctrl + Alt + Esc on Windows), or simply clicking, scrolling or pressing a key cancels at once (only moving the pointer doesn't, so a hand resting on the trackpad never stops a message you just approved). After Stop, new actions are refused for 2 seconds so a queued one cannot slip through.
 5. One action at a time, 15 seconds at most, only while paired and allowed.
-6. HTTPS only (plain HTTP only to `localhost` in dev builds). The pairing token lives only in the Keychain / Windows Credential Manager, and a `401` from the server forgets it.
+6. HTTPS only (plain HTTP only to `localhost` in dev builds). The pairing token lives only in Windows Credential Manager, or on a Mac in a file only this user can read, and a `401` from the server forgets it.
 7. Nothing read from the screen is stored or logged.
 
 ## What a computer does differently from a phone
@@ -117,7 +117,7 @@ node dev/op.mjs open_app '{"id":"com.apple.textedit"}' && node dev/op.mjs screen
 
 ## Release to-do (owner)
 
-Nothing here is signed with a real identity. Dev builds run on your own Mac; other people's computers will warn or refuse until this is done.
+Mac releases are signed with the project's own certificate (`dev/release-signing.sh`, run once), so updates keep their permissions. It is not an Apple or Microsoft identity: other people's computers still warn on first install until this is done.
 
 **macOS**
 1. Join the Apple Developer Program (paid, yearly) and create a **Developer ID Application** certificate.

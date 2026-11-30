@@ -28,7 +28,6 @@ open = "5"
 # native-tls = the OS's own TLS (Secure Transport / SChannel): nothing to cross-compile for Windows.
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 native-tls = "0.2"
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 [profile.release]
 opt-level = "s"
@@ -52,6 +51,7 @@ objc2-av-foundation = "0.3"
 objc2-speech = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
 png = "0.18"
 tauri-plugin-notification = "2"
 windows-future = "0.3"
