@@ -1,6 +1,6 @@
 [package]
 name = "jassi-desktop"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "J.A.S.S.I for macOS and Windows: runs J.A.S.S.I on this computer and shows it (docs/native-contract.md)"
 license = "MIT"
