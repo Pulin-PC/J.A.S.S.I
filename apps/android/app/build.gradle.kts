@@ -16,8 +16,8 @@ android {
         applicationId = "app.jassi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.3.4"
+        versionCode = 9
+        versionName = "0.3.5"
         buildConfigField("String", "JASSI_URL", "\"$jassiUrl\"")
     }
     buildFeatures { buildConfig = true }
