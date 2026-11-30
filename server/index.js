@@ -62,6 +62,10 @@ relay = makeRelay({ account, api, log: m => console.log("  [relay]", m),
   me: { id: computer.id, platform: process.platform === "win32" ? "windows" : "macos", name: (process.env.JASSI_COMPUTER_NAME || (await import("node:os")).hostname()).replace(/\.local$/, "").slice(0, 60) } });
 const accountInfo = () => ({ signedIn: account.signedIn, user: account.user, relay: { on: relay.on, live: relay.live }, computer: computer.id });
 
+// Ears for devices whose own engine can't listen (the Windows app): ElevenLabs speech-to-text (server/voice.js).
+const voice = process.env.ELEVENLABS_API_KEY ? (await import("./voice.js")).makeVoice({ key: process.env.ELEVENLABS_API_KEY }) : null;
+const readBytes = (req, max) => new Promise(r => { const parts = []; let n = 0; req.on("data", c => { n += c.length; if (n > max) { req.destroy(); return r(null); } parts.push(c); }); req.on("end", () => r(Buffer.concat(parts))); req.on("error", () => r(null)); });
+
 // The same page rules the hosted site sent: only our own scripts, no framing, no sniffing.
 const SECURITY_HEADERS = {
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
@@ -115,6 +119,13 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/account") return json(200, accountInfo());
     if (url.pathname === "/api/account/signout" && req.method === "POST") { await account.signOut(); return json(200, accountInfo()); }
     if (url.pathname === "/api/events/poll") return send(await eventsPoll(url.searchParams));
+    if (url.pathname === "/api/transcribe" && req.method === "POST") {   // WAV in, words out
+      if (!voice) return json(501, { ok: false, error: "unsupported" });
+      const audio = await readBytes(req, 3e6);
+      if (!audio?.length) return json(413, { ok: false, error: "too_long" });
+      try { return json(200, { ok: true, text: await voice.transcribe(audio) }); }
+      catch (e) { return json(e.status || 502, { ok: false, error: e.code || "failed" }); }
+    }
     if (url.pathname === "/api/google/disconnect" && req.method === "POST") {
       let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
       return json(200, google ? await google.disconnect(b.which) : { ok: true });

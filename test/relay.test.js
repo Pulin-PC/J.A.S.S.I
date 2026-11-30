@@ -127,3 +127,18 @@ test("account sign-in: PKCE through the browser, kept in a private file, renewed
   assert.equal(fs.existsSync(file), false);
   assert.ok(changed >= 2);
 });
+
+test("Windows ears: a short recording goes to ElevenLabs with the key and J.A.S.S.I's name as a hint; failures are plain codes", async () => {
+  const { makeVoice, MAX_AUDIO } = await import("../server/voice.js");
+  let sent;
+  const ok = makeVoice({ key: "sk_test", fetcher: async (url, o) => { sent = { url, key: o.headers["xi-api-key"], model: o.body.get("model_id"), terms: o.body.get("keyterms"), file: o.body.get("file") }; return { ok: true, json: async () => ({ text: " Jassi, open YouTube. " }) }; } });
+  assert.equal(await ok.transcribe(Buffer.from("RIFFfakewav")), "Jassi, open YouTube.");
+  assert.equal(sent.url, "https://api.elevenlabs.io/v1/speech-to-text");
+  assert.equal(sent.key, "sk_test"); assert.equal(sent.terms, "Jassi"); assert.equal(sent.file.size, 11);
+  await assert.rejects(() => ok.transcribe(Buffer.alloc(0)), { code: "too_long" });
+  await assert.rejects(() => ok.transcribe(Buffer.alloc(MAX_AUDIO + 1)), { code: "too_long" });
+  const refused = makeVoice({ key: "k", fetcher: async () => ({ ok: false, json: async () => ({ detail: "quota" }) }) });
+  await assert.rejects(() => refused.transcribe(Buffer.from("x")), { code: "failed" });
+  const down = makeVoice({ key: "k", fetcher: async () => { throw new Error("offline"); } });
+  await assert.rejects(() => down.transcribe(Buffer.from("x")), { code: "failed" });
+});
