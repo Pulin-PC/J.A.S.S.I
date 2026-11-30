@@ -28,6 +28,8 @@ env:
   SIGN_WINDOWS: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
   TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+  # SHA-1 of the certificate Mac releases are signed with. Any other and installed Macs lose their permissions.
+  MAC_SIGNER: "d2d8abe3af0a803f08db42147f16970e19396654"
 
 jobs:
   build:
@@ -60,11 +62,37 @@ jobs:
           v=$(node -p "require('./tauri.conf.json').version")
           [ "v$v" = "${{ inputs.tag }}" ] || { echo "tauri.conf.json says $v but the release is ${{ inputs.tag }}"; exit 1; }
 
-      # Unsigned path: Mac always, Windows until SignPath is configured.
+      # Mac: every release carries the same certificate (apps/desktop/dev/release-signing.sh made it once), so macOS
+      # sees an update as the same app and keeps its permissions. Never ship an ad hoc build.
+      - if: runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.MAC_SIGN_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_SIGN_P12_PASSWORD }}
+        run: |
+          [ -n "$P12" ] || { echo "Secret MAC_SIGN_P12 is missing: run apps/desktop/dev/release-signing.sh"; exit 1; }
+          kc="$RUNNER_TEMP/sign.keychain-db"; kcpw=$(openssl rand -hex 16)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/sign.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          echo "APPLE_SIGNING_IDENTITY=J.A.S.S.I Release Signing" >> "$GITHUB_ENV"
+
+      # Unsigned path: Windows until SignPath is configured. (Mac is signed above.)
       - if: runner.os == 'macOS' || env.SIGN_WINDOWS != 'true'
         run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
       - if: runner.os == 'macOS' || env.SIGN_WINDOWS != 'true'
         run: cp ${{ matrix.built }} "${{ matrix.name }}"
+
+      - if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app)
+          codesign --verify --strict --deep "$app"
+          req=$(codesign -d -r- "$app" 2>&1); echo "$req"
+          echo "$req" | grep -qiF "certificate leaf = H\"$MAC_SIGNER\"" || { echo "Not signed with the release certificate"; exit 1; }
 
       # Signed Windows path: sign the app exe, bundle the installer around it, then sign the installer.
       - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
