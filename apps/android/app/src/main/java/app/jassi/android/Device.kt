@@ -3,7 +3,9 @@ package app.jassi.android
 import android.accessibilityservice.AccessibilityService
 import android.app.NotificationManager
 import android.content.Context
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
@@ -84,9 +86,19 @@ object Device {
 
     private val NUMBER = Regex("""^\+?\d{6,15}$""")
 
-    /** Opens the dialer with the number in it. Returns the dialer's package so the server can press Call after the yes. */
+    /**
+     * Rings the number straight away, like Android Auto (the user already said yes to this call, in J.A.S.S.I).
+     * Until the user allows phone calls: opens the dialer with the number in it and asks for that permission, and the
+     * server presses Call.
+     */
     fun call(ctx: Context, number: String): JSONObject {
         if (!NUMBER.matches(number)) return fail("bad_args")
+        if (ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+            val ring = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try { ctx.startActivity(ring); return ok(JSONObject().put("how", "calling")) } catch (_: Exception) {}   // no phone app takes it: the dialer
+        } else {
+            Contacts.askPermission(ctx)
+        }
         val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pkg = intent.resolveActivity(ctx.packageManager)?.packageName ?: return fail("unsupported")
         return try { ctx.startActivity(intent); ok(JSONObject().put("how", "dial").put("app", pkg)) } catch (_: Exception) { fail("failed") }

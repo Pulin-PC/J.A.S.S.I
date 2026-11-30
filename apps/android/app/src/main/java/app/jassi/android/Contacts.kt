@@ -57,8 +57,8 @@ object Contacts {
 
     private fun fail(error: String) = JSONObject().put("ok", false).put("error", error)
 
-    /** Brings J.A.S.S.I forward with Android's own "allow contacts?" question. */
-    private fun askPermission(ctx: Context) {
+    /** Brings J.A.S.S.I forward with Android's own "allow contacts and calls?" question. */
+    fun askPermission(ctx: Context) {
         try {
             ctx.startActivity(Intent(ctx, MainActivity::class.java).putExtra(MainActivity.ASK_CONTACTS, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {

@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- "Call Mom": the numbers saved under the name you said (Contacts.kt). Asked the first time you need it. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- ...and rings it straight away once you've said yes in J.A.S.S.I (Device.call), asked together with contacts. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <!-- The floating bubble, and the service that keeps it and the hands-free microphone alive behind other apps. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -18,7 +21,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- "Do not disturb on" and "brightness 40". Both are switches the user turns on in Settings; until then J.A.S.S.I
-         opens that switch instead. No call, SMS or location permissions: calls and texts open the user's own apps. -->
+         opens that switch instead. No SMS or location permissions: texts open the user's own messages app. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
 

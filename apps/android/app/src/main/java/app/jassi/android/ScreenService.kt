@@ -67,6 +67,7 @@ class ScreenService : AccessibilityService() {
     @Volatile private var running: Future<JSONObject>? = null
     @Volatile private var tookOverAt = -LINGER_MS   // when the user last stopped us or touched the screen
     @Volatile private var webKnows = true
+    @Volatile private var acted = false   // this op's tap or typing already happened (it is only settling)
     @Volatile private var injectingUntil = 0L   // our own gesture is on the screen until then: the banner must not take it for the user's finger
 
     private val hideBanner = Runnable { banner.hide() }
@@ -147,12 +148,13 @@ class ScreenService : AccessibilityService() {
             return failure("stopped")
         }
         trace("$op start")
-        // Looking a name up in the contacts touches no screen: it runs without the banner.
-        if (op == "contacts") return execute(op, args).also { trace("$op end: ${if (it.optBoolean("ok")) "ok" else it.optString("error")}") }
+        // Looking a name up and placing a call touch no screen: they run without the banner.
+        if (op == "contacts" || op == "call") return execute(op, args).also { trace("$op end: ${if (it.optBoolean("ok")) "ok" else it.optString("error")}") }
         main.removeCallbacks(hideBanner)
         val shown = FutureTask { banner.show() }.also { main.post(it) }
         if (!try { shown.get(2, TimeUnit.SECONDS) } catch (_: Exception) { false }) return failure("no_banner")
 
+        acted = false
         val job = worker.submit<JSONObject> {
             Thread.interrupted()   // a Stop that landed just as the last op finished must not stop this one
             execute(op, args)
@@ -164,12 +166,12 @@ class ScreenService : AccessibilityService() {
             job.cancel(true)
             failure("timeout")
         } catch (_: CancellationException) {
-            failure("stopped")
+            stoppedOrDone()
         } catch (e: ExecutionException) {
-            failure(if (e.cause is InterruptedException) "stopped" else "failed")
+            if (e.cause is InterruptedException) stoppedOrDone() else failure("failed")
         } catch (_: InterruptedException) {
             job.cancel(true)
-            failure("stopped")
+            stoppedOrDone()
         }
         running = null
         trace("$op end: ${if (result.optBoolean("ok")) "ok" else result.optString("error")}")
@@ -216,6 +218,8 @@ class ScreenService : AccessibilityService() {
     private fun success(data: JSONObject): JSONObject = JSONObject().put("ok", true).put("data", data)
     private fun failure(error: String): JSONObject = JSONObject().put("ok", false).put("error", error)
     private fun done(): JSONObject = success(JSONObject().put("done", true))
+    /** Stopped while waiting for the screen to settle after the tap: the tap still happened, so say so. Later steps stay stopped. */
+    private fun stoppedOrDone(): JSONObject = if (acted) done() else failure("stopped")
 
     private fun execute(op: String, args: JSONObject): JSONObject = when (op) {
         "screen_read" -> read()
@@ -358,6 +362,7 @@ class ScreenService : AccessibilityService() {
             else -> "unsupported"
         }
         if (error != null) return failure(error)
+        acted = true
         settle()
         return done()
     }

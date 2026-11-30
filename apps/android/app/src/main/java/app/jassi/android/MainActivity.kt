@@ -60,8 +60,9 @@ class MainActivity : FragmentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         answered("notifications", Manifest.permission.POST_NOTIFICATIONS, granted)
     }
-    private val askContacts = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        answered("contacts", Manifest.permission.READ_CONTACTS, granted)
+    // "Call Aditi": find her number and ring it. Both permissions in one go, so the user is asked once.
+    private val askContacts = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        answered("contacts", Manifest.permission.READ_CONTACTS, granted[Manifest.permission.READ_CONTACTS] == true)
     }
     private var asking: String? = null   // one Android prompt at a time
     private var askedAt = 0L
@@ -194,7 +195,7 @@ class MainActivity : FragmentActivity() {
         askedAt = SystemClock.elapsedRealtime()
         when (kind) {
             "mic" -> askMic.launch(Manifest.permission.RECORD_AUDIO)
-            "contacts" -> askContacts.launch(Manifest.permission.READ_CONTACTS)
+            "contacts" -> askContacts.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
             else -> askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -223,7 +224,7 @@ class MainActivity : FragmentActivity() {
     /** jassi://auth… → the "auth" event; words shared from another app → the "ask" event. */
     private fun handleIntent(intent: Intent?) {
         intent ?: return
-        // A call by name needed the contacts and they aren't allowed yet (Contacts.kt): Android's own question.
+        // A call needed the contacts or the phone and they aren't allowed yet (Contacts.kt, Device.kt): Android's own question.
         if (intent.getBooleanExtra(ASK_CONTACTS, false)) {
             intent.removeExtra(ASK_CONTACTS)
             ask("contacts")
