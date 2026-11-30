@@ -77,5 +77,7 @@ export function logClear() { for (const f of logFiles()) fs.rmSync(path.join(LOG
 }
 
 Object.assign(rt, { demo, state, save, spentToday, addSpent, approvals, bus: _bus, diary, readDiary, diaryToday, logAdd, logRead, logClear, deviceHub: makeDeviceHub(),
-  diaryLabel: "on this device · " + path.relative(ROOT, DIARY_DIR), host: "node",
+  // Where the diary is, said plainly: next to the code when run from source, else the full folder (inside the
+  // installed app it lives in the app's data folder, which a relative path only makes confusing).
+  diaryLabel: "on this device · " + (DIARY_DIR.startsWith(ROOT + path.sep) ? path.relative(ROOT, DIARY_DIR) : DIARY_DIR.replace(process.env.HOME || process.env.USERPROFILE || "\0", "~")), host: "node",
   me: { name: demo.user.name, role: "owner", local: true } });

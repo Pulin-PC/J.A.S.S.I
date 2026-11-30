@@ -1,4 +1,5 @@
 // J.A.S.S.I dashboard: live speech -> reflex parser (mid-sentence) -> server tools (through the safety guard).
+import "./relay.js";   // the phone app: /api calls go to your computer (public/relay.js). Must stay first.
 import { Parser, STABLE_MS, ENGINES, SITES } from "./reflex.js";
 import { initSetup, showSignin, openOnboarding, openSettings, closeSettings } from "./setup.js";
 import { native, onNative } from "./native.js";
@@ -866,6 +867,8 @@ function updateStats() {
 async function refresh() {
   const res = await fetch("/api/state", { headers: hereHeaders() });
   if (res.status === 401) { showSignin(await res.json()); throw new Error("signed out"); }
+  // The phone app reaches J.A.S.S.I on your computer: when that computer is off (or there's no internet), say so.
+  if (res.status === 503) { showSignin({ ...(await res.json().catch(() => ({}))), unreachable: true }); throw new Error("computer offline"); }
   S = await res.json();
   setHereUser(S.me?.email);
   parser = new Parser(S.contacts, S.blocked);
