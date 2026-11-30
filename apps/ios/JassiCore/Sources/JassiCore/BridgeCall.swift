@@ -73,7 +73,7 @@ public enum BridgeRouter {
         case .openExternal:
             // Called as openExternal("https://…").
             guard let raw = args as? String ?? fields["url"] as? String,
-                  let url = URL(string: raw), Origin(url: url) != nil else { return .failure(.badArgs) }
+                  let url = URL(string: raw), Origin(url: url) != nil || ExternalRoute.isPhoneCall(url) else { return .failure(.badArgs) }
             return .success(.openExternal(url))
 
         case .pair:

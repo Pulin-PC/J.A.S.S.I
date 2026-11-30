@@ -58,7 +58,14 @@ public enum ExternalRoute: Equatable {
     case browser(URL)
     case reject
 
+    /// "tel:+919800000001": a plain phone number and nothing else (no pause, star or hash codes). iPhone asks
+    /// "Call?" before it dials.
+    public static func isPhoneCall(_ url: URL) -> Bool {
+        url.absoluteString.range(of: #"^tel:\+?[0-9]{6,15}$"#, options: .regularExpression) != nil
+    }
+
     public static func route(_ url: URL, base: Origin) -> ExternalRoute {
+        if isPhoneCall(url) { return .browser(url) }
         guard let origin = Origin(url: url) else { return .reject }
         // J.A.S.S.I's own sign-in start pages ("Continue with Google", connect Gmail or Calendar).
         if origin == base, url.path.hasPrefix("/auth/") { return .authSession(url) }

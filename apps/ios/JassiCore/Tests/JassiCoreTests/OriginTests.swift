@@ -103,6 +103,14 @@ struct LinkTests {
         }
     }
 
+    @Test func openExternalDialsAPlainNumberAndNothingElse() {
+        let call = URL(string: "tel:+919800000001")!
+        #expect(ExternalRoute.route(call, base: live) == .browser(call))
+        for bad in ["tel:*123%23", "tel:+91980,00", "tel:12", "sms:+919800000001"] {
+            #expect(ExternalRoute.route(URL(string: bad)!, base: live) == .reject)
+        }
+    }
+
     @Test func openExternalSendsSignInToTheSignInSheetAndTheRestToSafari() {
         let start = URL(string: "https://\(host)/auth/google/start?app=abc123")!
         #expect(ExternalRoute.route(start, base: live) == .authSession(start))
