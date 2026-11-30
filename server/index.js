@@ -7,12 +7,16 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-try { // tiny .env loader
-  for (const line of fs.readFileSync(path.join(ROOT, ".env"), "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && m[2] && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-  }
-} catch {}
+// Tiny .env loader. Settings and keys for this computer: next to the code when run from source, and in the
+// data folder when run inside the installed app (whose code folder is read-only and the same for everyone).
+for (const file of [path.join(ROOT, ".env"), ...(process.env.JASSI_DATA ? [path.join(process.env.JASSI_DATA, ".env")] : [])]) {
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (m && m[2] && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    }
+  } catch {}
+}
 
 const { rt, makeBus } = await import("./runtime.js");
 await import("./store.js");
