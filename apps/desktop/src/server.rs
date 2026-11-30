@@ -379,7 +379,9 @@ mod tests {
         assert_eq!(pick_port(&[busy, picked]), picked); // the usual port is taken: the one used last time
         assert_ne!(pick_port(&[busy, 80]), 80); // never a system port, whatever a file says
         drop(other);
-        assert_eq!(pick_port(&[busy, picked]), busy); // free again: the usual port wins
+        // A port nobody has touched (the busy one above lingers in TIME_WAIT on macOS after the test connected to it).
+        let fresh = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        assert_eq!(pick_port(&[fresh, picked]), fresh); // the usual port is free: it wins
     }
 
     #[test]
