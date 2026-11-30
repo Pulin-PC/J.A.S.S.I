@@ -148,6 +148,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// "localhost" can mean 127.0.0.1 or ::1. Hold both, so no other program on this computer can sit on the one
+// we left free and be shown inside the app in our place. (Some computers have no ::1: that is fine.)
+if (HOST === "127.0.0.1") http.createServer((req, res) => server.emit("request", req, res)).on("error", () => {}).listen(PORT, "::1");
+
 server.listen(PORT, HOST, () => {
   const local = `http://localhost:${PORT}`;
   console.log(`\n  J.A.S.S.I is running →  ${local}`);
