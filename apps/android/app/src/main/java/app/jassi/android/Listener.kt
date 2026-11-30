@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
+import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -29,6 +30,39 @@ class Listener : NotificationListenerService() {
         private val recent = ArrayDeque<Item>()
         private const val KEEP = 30
         private const val DAY_MS = 24 * 3600_000L
+        private fun watched(ctx: Context): Set<String> = Vault.prefs(ctx).getStringSet("watch", emptySet()).orEmpty()
+
+        private fun replies(ctx: Context): List<JSONObject> {
+            val list = runCatching { JSONArray(Vault.prefs(ctx).getString("replies", "[]")) }.getOrDefault(JSONArray())
+            val cutoff = System.currentTimeMillis() - 3 * DAY_MS
+            return List(list.length()) { list.getJSONObject(it) }.filter { it.optLong("at") > cutoff }
+        }
+
+        private fun keepReply(ctx: Context, item: JSONObject) {
+            val list = (replies(ctx) + item).takeLast(KEEP)
+            Vault.prefs(ctx).edit().putString("replies", JSONArray(list).toString()).apply()
+        }
+
+        fun forget(ctx: Context) { Vault.prefs(ctx).edit().remove("watch").remove("replies").apply() }
+
+        /** The page's messages({ watch?, reply?, quiet? }): new message notifications, and replies from watched chats. */
+        fun messages(ctx: Context, args: JSONObject): JSONObject {
+            if (Assist.locked(ctx)) return fail("locked")
+            args.optJSONArray("watch")?.let { w ->
+                val names = List(w.length()) { w.optString(it) }.filter { it.isNotBlank() }.take(30).toSet()
+                Vault.prefs(ctx).edit().putStringSet("watch", names).apply()
+            }
+            if (!enabled(ctx) || instance == null) return if (args.optBoolean("quiet")) fail("notification_access") else noAccess(ctx)
+            args.optJSONObject("reply")?.let { r ->
+                val sent = reply(ctx, r.optString("key"), r.optString("text"))
+                return if (sent.optBoolean("ok")) ok() else fail(sent.optString("error"))
+            }
+            val items = list(ctx).optJSONObject("data")?.optJSONArray("items") ?: JSONArray()
+            val have = (0 until items.length()).map { items.getJSONObject(it).let { o -> "${o.optString("from")}|${o.optString("text")}|${o.optLong("at")}" } }.toSet()
+            for (r in replies(ctx)) if ("${r.optString("from")}|${r.optString("text")}|${r.optLong("at")}" !in have) items.put(r)
+            return ok().put("items", items)
+        }
+
         private val CODE = Regex("""\b(otp|one[- ]time|verification code|passcode|security code|login code|\d{4,8} is your)\b""", RegexOption.IGNORE_CASE)
 
         fun enabled(ctx: Context): Boolean =
@@ -87,20 +121,33 @@ class Listener : NotificationListenerService() {
         if (pkg == packageName || sbn.isOngoing || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (Policy.isLocked(pkg.lowercase(), Vault.blockedApps(this))) return
         val reply = n.actions?.firstOrNull { a -> a.remoteInputs?.isNotEmpty() == true && (Build_SEMANTIC_REPLY(a) || a.title?.toString()?.contains("reply", true) == true) }
-        val chat = n.extras.getString(Notification.EXTRA_TEMPLATE)?.endsWith("MessagingStyle") == true
-        val isMessage = chat || n.category == Notification.CATEGORY_MESSAGE || n.category == Notification.CATEGORY_EMAIL || reply != null
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+        val isMessage = style != null || n.category == Notification.CATEGORY_MESSAGE || n.category == Notification.CATEGORY_EMAIL || reply != null
         if (!isMessage) return
         val x = n.extras
         val from = (x.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) ?: x.getCharSequence(Notification.EXTRA_TITLE))?.toString()?.take(60) ?: return
-        val raw = x.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        // A chat notification says who wrote each line and when. Your own line (no sender) is never someone's message.
+        val last = style?.messages?.lastOrNull()
+        if (last != null && last.person == null) return
+        val raw = last?.text?.toString() ?: x.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val at = last?.timestamp?.takeIf { it > 0 } ?: sbn.postTime
         val text = if (CODE.containsMatchIn(raw)) "(a one-time code, hidden)" else Nodes.redact(raw).take(300)
         val app = Apps.name(this, pkg)
-        synchronized(recent) {
+        val fresh = synchronized(recent) {
+            val seen = recent.any { it.key == sbn.key && it.text == text && it.at == at }
             recent.removeAll { it.key == sbn.key }
-            recent.addLast(Item(sbn.key, app, from, text, System.currentTimeMillis(), reply))
+            recent.addLast(Item(sbn.key, app, from, text, at, reply))
             while (recent.size > KEEP) recent.removeFirst()
+            !seen
         }
-        announce(from, app)
+        if (!fresh) return
+        // Someone you're waiting to hear from: kept (even once you've read it) and told to J.A.S.S.I.
+        if (ChatNames.watched(from, watched(this))) {
+            val item = JSONObject().put("app", app).put("from", from).put("text", text).put("at", at)
+            keepReply(this, item)
+            if (!Assist.locked(this)) Shell.bridge?.event(JSONObject(item.toString()).put("type", "message"))
+        }
+        if (!Assist.locked(this)) announce(from, app)   // nothing is said aloud on a locked phone
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {

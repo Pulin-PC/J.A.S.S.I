@@ -23,6 +23,12 @@
     <!-- "Do not disturb on" and "brightness 40". Both are switches the user turns on in Settings; until then J.A.S.S.I
          opens that switch instead. No SMS or location permissions: texts open the user's own messages app. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Real alarms and timers in the phone's own Clock app (Assist.kt). -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Reminders that fire on time with J.A.S.S.I closed, and again after a restart (Reminders.kt). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
     <!-- Lets us see apps that have a launcher icon, without asking for every package on the phone. -->
@@ -36,6 +42,22 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <!-- The Clock app, for alarms and timers. -->
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DISMISS_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SNOOZE_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SET_TIMER" />
         </intent>
         <!-- The dialer and the messages app, for "call Mom" and "text Riya". -->
         <intent>
@@ -83,6 +105,13 @@
         </activity>
 
         <receiver android:name=".Updater$StatusReceiver" android:exported="false" />
+        <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".PresenceService"
             android:exported="false"

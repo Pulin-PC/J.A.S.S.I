@@ -107,6 +107,8 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
                 DeviceChannel.stop()
                 ScreenService.instance?.stopFromWeb()
                 Vault.clear(activity)
+                Reminders.clear(activity)
+                Listener.forget(activity)
                 done(ok())
             }
             "setPolicy" -> {
@@ -115,6 +117,16 @@ class Bridge(private val activity: MainActivity, private val web: WebView) {
                 done(ok())
             }
             "notify" -> done(Notify.show(activity, o.optString("title"), o.optString("body")))
+            // The assistant's own jobs (Assist.kt, Reminders.kt, Listener.kt): each answers with what really happened.
+            "openApp" -> worker.execute { done(Assist.openApp(activity, o)) }
+            "navigate" -> worker.execute { done(Assist.navigate(activity, o)) }
+            "clock" -> worker.execute { done(Assist.clock(activity, o)) }
+            "reminders" -> worker.execute {
+                val result = Reminders.apply(activity, o)
+                if (!result.optBoolean("notifications")) main.post { activity.openPermission("notifications") }
+                done(result)
+            }
+            "messages" -> worker.execute { done(Listener.messages(activity, o)) }
             "biometric" -> Biometric.ask(activity, o.optString("reason"), done)
             "listenStart" -> done(activity.voice.listenStart(o.optString("lang").ifBlank { null }, o.optBoolean("onDevice")))
             "listenStop" -> done(activity.voice.listenStop())

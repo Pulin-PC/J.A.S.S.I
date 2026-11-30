@@ -182,6 +182,7 @@ class MainActivity : FragmentActivity() {
                 requestMic()
             }
             "notifications" -> if (Build.VERSION.SDK_INT < 33) Perms.openNotificationSettings(this) else ask("notifications")
+            "listener" -> if (!Perms.openListenerSettings(this)) return fail("failed")
             else -> return fail("unsupported")
         }
         return ok()

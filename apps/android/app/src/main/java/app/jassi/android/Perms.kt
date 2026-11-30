@@ -25,6 +25,7 @@ object Perms {
         .put("speech", if (SpeechRecognizer.isRecognitionAvailable(activity)) mic(activity) else "unsupported")
         .put("notifications", notifications(activity))
         .put("overlay", if (Settings.canDrawOverlays(activity)) "granted" else "ask")
+        .put("listener", if (Listener.enabled(activity)) "granted" else "ask")
 
     /** True when the user has switched on J.A.S.S.I under Accessibility. */
     fun screenOn(context: Context): Boolean {
@@ -64,6 +65,9 @@ object Perms {
     /** "Display over other apps", for the floating bubble. Newer Android shows the list instead of our own page. */
     fun openOverlaySettings(context: Context) =
         start(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", context.packageName, null)))
+
+    /** "Notification access", for telling you who replied. */
+    fun openListenerSettings(context: Context) = start(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
 
     fun openAppSettings(context: Context) =
         start(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))

@@ -25,6 +25,13 @@ class AppLinksTest {
         assertEquals(listOf("com.google.android.apps.maps"), AppLinks.packagesFor("https", "www.google.com", "/maps/dir/"))
     }
 
+    @Test fun shoppingAppsOpenInTheApp() {
+        assertEquals(listOf("com.ril.ajio"), AppLinks.packagesFor("https", "www.ajio.com"))
+        assertEquals(listOf("com.myntra.android"), AppLinks.packagesFor("https", "www.myntra.com"))
+        assertEquals(listOf("in.amazon.mShop.android.shopping"), AppLinks.packagesFor("https", "www.amazon.in"))
+        assertTrue(AppLinks.packagesFor("https", "ajio.com.evil.com").isEmpty())
+    }
+
     @Test fun browserLinksStayInTheBrowser() {
         assertTrue(AppLinks.packagesFor("https", "www.google.com", "/search").isEmpty())
         assertTrue(AppLinks.packagesFor("https", "evil-wa.me").isEmpty())
