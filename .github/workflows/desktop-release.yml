@@ -138,6 +138,23 @@ jobs:
           unzip -q -j -o "$dl/$f" "node-v$NODE_VERSION-win-x64/node.exe" -d resources/node
           resources/node/node.exe -e 'console.log("runs:", process.version, process.arch)'
 
+      # Own-computer apps: the Google "Desktop app" OAuth client, so Calendar and Gmail work on any computer. Written
+      # to resources/app/.env, which the bundled server reads (build.rs restages server/, brain/… but leaves .env).
+      # Google treats an installed app's client secret as not confidential; it is still never committed or printed.
+      # Skipped while the secrets are not set.
+      - if: hashFiles('apps/desktop/src/server.rs') != ''
+        env:
+          GOOGLE_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID }}
+          GOOGLE_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET }}
+        run: |
+          if [ -n "$GOOGLE_ID" ] && [ -n "$GOOGLE_SECRET" ]; then
+            mkdir -p resources/app
+            printf 'GOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\n' "$GOOGLE_ID" "$GOOGLE_SECRET" > resources/app/.env
+            echo "GOOGLE_IN_APP=true" >> "$GITHUB_ENV"; echo "Google client: added"
+          else
+            echo "Google client: secrets not set, skipped"
+          fi
+
       # Unsigned path: Windows until SignPath is configured. (Mac is signed above.)
       - if: runner.os == 'macOS' || env.SIGN_WINDOWS != 'true'
         run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
@@ -156,10 +173,12 @@ jobs:
             codesign -d -r- "$node" 2>&1 | grep -qiF "certificate leaf = H\"$MAC_SIGNER\"" || { echo "Node.js inside the app not signed with the release certificate"; exit 1; }
             "$node" -e 'console.log("Node.js inside the app runs:", process.version)'
             [ -f "$app/Contents/Resources/resources/app/server/index.js" ] || { echo "The server is not inside the app"; exit 1; }
+            [ "${GOOGLE_IN_APP:-}" != "true" ] || grep -q '^GOOGLE_CLIENT_ID=.' "$app/Contents/Resources/resources/app/.env" || { echo "The Google client is not inside the app"; exit 1; }
           fi
       - if: runner.os == 'Windows' && env.SIGN_WINDOWS != 'true' && hashFiles('apps/desktop/src/server.rs') != ''
         run: |
           [ -f target/release/resources/node/node.exe ] && [ -f target/release/resources/app/server/index.js ] || { echo "Node.js or the server is missing from the build"; exit 1; }
+          [ "${GOOGLE_IN_APP:-}" != "true" ] || grep -q '^GOOGLE_CLIENT_ID=.' target/release/resources/app/.env || { echo "The Google client is missing from the build"; exit 1; }
           size=$(stat -c%s "${{ matrix.name }}"); echo "installer: $size bytes"
           [ "$size" -gt 30000000 ] || { echo "The installer is too small to hold Node.js"; exit 1; }
 
