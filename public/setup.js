@@ -178,6 +178,7 @@ const PERMS = [
   ["mic", "🎙 Microphone", "So you can talk to me. I only listen after you tap the core.", "Allow"],
   ["speech", "🗣 Understand speech", "Turns what you say into words.", "Allow"],
   ["notifications", "🔔 Alerts", "For timers, reminders, and things that need your OK.", "Allow"],
+  ["listener", "💬 Message replies", "So I can tell you when someone answers and read your new messages. Android calls this notification access. One-time codes are never read.", "Open Settings"],
 ];
 let permWait = "";   // the permission the user just went to switch on
 function nativePerms(el, perms) {

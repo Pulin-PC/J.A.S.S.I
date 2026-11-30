@@ -1,7 +1,10 @@
 // Host-neutral API routes (Node server and Cloudflare Durable Object both use this).
 // Live streams (/api/events, /api/brain/listen) and static files are handled by each host.
 import { withDevice, platformOf, hereScope } from "./device.js";
-import { rt, freshState, sees } from "./runtime.js";
+import { rt, freshState } from "./runtime.js";
+import { tidy, timersHere, markDone, schedule } from "./schedule.js";
+import { shellResult } from "./shell.js";
+import { sentView, watching, matchReplies, checkEmails } from "./replies.js";
 import { call, stepToCall, TOOLS } from "./tools.js";
 import { buildScript, runPlan } from "./codemode.js";
 import { ask, answer, brainInfo, tokenOk, bearer } from "./brain.js";
@@ -25,8 +28,8 @@ export async function snapshot() {
     user: demo.user, apps: demo.apps,
     contacts: demo.contacts.map(c => ({ name: c.name, aliases: c.aliases })),
     blocked: demo.blocked_apps, limits: LIMITS, spentToday: rt.spentToday(),
-    events: state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when),
-    timers: state.timers.filter(t => t.fireAt > Date.now() && sees(hereScope(), t.to)).map(({ to, ...t }) => t),
+    events: (tidy(), state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when)),
+    timers: timersHere(), cancelled: state.cancelled || [], sent: sentView(), watching: watching(), report: state.report && Date.now() - state.report.at < 3600e3 ? state.report : null,
     protocols: Object.entries(state.protocols || {}).map(([name, p]) => ({ name, at: p.at || "", steps: p.steps.length })),
     lastOrder: state.lastOrder,
     diary: rt.diaryToday().slice(0, 40),
@@ -57,7 +60,8 @@ export async function api(method, path, bodyText, headers = {}, query = null) {
   const from = brain ? ctx?.from : headers?.["x-here-device"];
   const kind = brain ? (ctx ? ctx.platform : "none") : platformOf(headers?.["user-agent"]);
   const page = brain ? ctx?.page : headers?.["x-here-page"];
-  return withDevice(String(from || "").slice(0, 40), () => route(method, path, bodyText, headers, query), kind, page);
+  const can = brain ? ctx?.can : headers?.["x-here-can"];
+  return withDevice(String(from || "").slice(0, 40), () => route(method, path, bodyText, headers, query), kind, page, can);
 }
 async function route(method, path, bodyText, headers = {}, query = null) {
   if (path === "/mcp") return mcpRespond(method, bodyText, headers);
@@ -115,7 +119,17 @@ async function route(method, path, bodyText, headers = {}, query = null) {
       return J(200, { ok: true });
     }
     // ---- native apps: pair this device, and tell me which apps are on it
-    case "POST /api/device/pair": return J(200, await pairDevice(b));
+    case "POST /api/device/pair": {
+      const r = await pairDevice(b);
+      // The same phone pairing again keeps its reminders, alarms and tracked messages.
+      const old = String(b.replaces || "");
+      if (old && r.deviceId && old !== r.deviceId) for (const x of [...rt.state.timers, ...(rt.state.sent || [])]) {
+        if (x.to?.device === old) x.to.device = r.deviceId;
+        if (x.device === old) x.device = r.deviceId;
+      }
+      rt.save();
+      return J(200, r);
+    }
     case "POST /api/device/unpair": return J(200, { ok: unpairDevice(String(b.deviceId || "")) });
     case "POST /api/device/apps": {
       // Each device keeps its own list: scanning a phone never touches the Mac's apps or connections.
@@ -149,7 +163,14 @@ async function route(method, path, bodyText, headers = {}, query = null) {
     }
     case "POST /api/tool": return J(200, await logged("tool", headers, { tool: String(b.name || "") }, () => call(b.name, b.args || {}, { origin: "you", via: "tap" })));
     case "POST /api/ask": return J(200, await logged("ask", headers, { text: String(b.text || "") }, () => ask(String(b.text || ""))));
-    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes, undefined, hereScope()) })));
+    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes, undefined, hereScope(), b.edits) })));
+    // The Schedule tab, and a reminder this page has just shown.
+    case "GET /api/schedule": return J(200, await schedule({ days: Math.max(1, Math.min(90, Number(query?.get?.("days")) || 30)) }));
+    case "POST /api/schedule/done": return J(200, { ok: markDone(String(b.id || "")) });
+    // The native app's answer to something the server asked this page to have it do (shell.js).
+    case "POST /api/native/result": return J(200, { ok: shellResult(b.id, b.result, hereScope().page) });
+    // Message notifications from this phone: any that answer something J.A.S.S.I sent are kept (replies.js).
+    case "POST /api/replies": return J(200, { ok: true, replies: b.email ? await checkEmails() : matchReplies(Array.isArray(b.items) ? b.items.slice(0, 60) : []) });
     case "POST /api/log": {
       if (!keeping()) return J(200, { ok: true, kept: 0 });
       const list = cleanBatch(b.events);

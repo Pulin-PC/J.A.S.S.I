@@ -5,6 +5,7 @@ import { native, onNative } from "./native.js";
 import { createEar } from "./ear.js";
 import { recordUntilSilence, transcribe } from "./recorder.js";
 import { trace, newTurn, turnId } from "./trace.js";
+import { initAssist, load as loadSchedule, events as scheduleEvents, renderSent, setTimers, addTimer, tick as ringTick, watchReplies, onShell, showReport } from "./assist.js";
 import { hereHeaders, setHereUser, eventsUrl } from "./here.js";
 
 const $ = s => document.querySelector(s);
@@ -251,7 +252,7 @@ function markEarly(i, u, ms) {
 }
 
 // ================================================================ running things
-const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", timer: "Timer", reminder: "Reminder", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", media: "Music", volume: "Volume", add_to_cart: "Cart", device: "Device", call: "Call", sms: "Text", notifications: "Messages", protocol: "Protocol", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
+const KIND_LABEL = { order: "Order", pay: "Pay", message: "WhatsApp", email: "Email", draft_email: "Draft", event: "Calendar", event_move: "Calendar", event_delete: "Calendar", timer: "Timer", reminder: "Reminder", reminder_move: "Reminder", reminder_delete: "Reminder", alarm: "Alarm", alarm_edit: "Alarm", alarm_cancel: "Alarm", alarm_snooze: "Alarm", alarm_show: "Alarms", replies: "Replies", note: "Note", search: "Search", play: "Play", directions: "Maps", open_app: "Open", media: "Music", volume: "Volume", add_to_cart: "Cart", device: "Device", call: "Call", sms: "Text", notifications: "Messages", protocol: "Protocol", brief: "Brief", read_email: "Email", recall: "Memory", calendar_list: "Calendar", chase_unpaid: "Reminders" };
 
 async function runStep(st, { early, u, t }) {
   if (st.kind === "message" && !String(st.args?.text || "").trim() && st.args?.to) {
@@ -260,6 +261,7 @@ async function runStep(st, { early, u, t }) {
     reply(q); speak(q);
     return;
   }
+  if (st.kind === "research") return research(st.args.product, u?.text || st.clause);
   setMode("thinking");
   const card = actCard({ id: "local_" + Math.random(), title: (KIND_LABEL[st.kind] || st.kind) + " · " + (st.clause || ""), running: true, dataU: u?.t0, dataI: u ? [...u.fired.keys()].pop() : "" });
   const r = await post("/api/step", { step: st, early });
@@ -279,7 +281,7 @@ function handOver(r, clause, text) {
 async function runCodeMode(steps) {
   setMode("thinking");
   const r = await post("/api/run", { steps });
-  for (const x of r.results || []) if (x.open) openLink(x.open, x);
+  for (const x of r.results || []) if (x.open) openLink(x.open, x, !!x.go);
   const gap = (r.results || []).find(x => !x.ok && x.level === "need");
   if (gap && handOver(gap, gap.title || "one step", steps.map(s => s.clause).join(", "))) return refresh();
   reply(r.say || "Done.", !r.ok);
@@ -288,10 +290,22 @@ async function runCodeMode(steps) {
   refresh();
 }
 
-async function askBrain(text) {
+// "Is it worth buying?": the brain searches the web, reads real reviews and shows a report with its sources.
+async function research(product, said) {
+  if (!S?.brain?.on) {
+    const line = "My research brain is offline, so I can't read the reviews for you right now. Here's a search to look yourself.";
+    reply(line, true); speak(line);
+    return openLink(`https://www.google.com/search?q=${encodeURIComponent(product + " reviews")}`, null, true);
+  }
+  reply(`Reading reviews of ${product}. Give me a minute.`);
+  speak(`Reading reviews of ${product}. Give me a minute.`);
+  return askBrain(`[Product research] ${said}\nProduct: ${product}`, true);
+}
+async function askBrain(text, quiet = false) {
   setMode("thinking");
-  reply("Thinking…");
+  if (!quiet) reply("Thinking…");
   const r = await post("/api/ask", { text });
+  if (r.report) showReport(r.report);
   reply(r.say || "…", !!r.error);
   speak(r.say);
   if (!talkBack) { setMode("idle"); talkDone(); }
@@ -302,7 +316,8 @@ function afterResult(r) {
   if (r.needApp) toast("Not connected", r.say, "", { label: "Open Settings", fn: () => openSettings("apps") });
   if (r.say) { reply(r.say, !r.ok); speak(r.say); }
   if (!talkBack || !r.say) { setMode("idle"); talkDone(); }
-  if (r.ok && r.open) openLink(r.open, r);
+  if (r.ok && r.open) openLink(r.open, r, !!r.go);   // directions open at once, whatever the "open by itself" switch says
+  if (r.ok && r.report) showReport(r.report);
   if (r.ok && r.tool === "business_brief") showBrief(r);
   refresh();
 }
@@ -322,11 +337,13 @@ async function openLink(url, r, clicked) {
   const reuse = SEARCH_HOSTS.has(host);   // only these big sites keep a link back to this tab; every other site opens fully apart
   const w = window.open(href, "_blank", reuse ? "" : "noopener");
   if (w && reuse) siteTabs.set(host, w);
+  // Navigation you asked for starts even when pop-ups are blocked: this tab goes to Maps (a phone hands it to the app).
+  if (r?.go && !w && r.tool === "directions" && /Android|iPhone|iPad/i.test(navigator.userAgent)) return void location.assign(href);
   if (!w && !openLink.warned) { openLink.warned = true; toast("Pop-ups blocked", "Use the button on the action card, or allow pop-ups for this page."); }
 }
 
 const siteTabs = new Map();
-const SEARCH_HOSTS = new Set(ENGINE_LIST.map(e => SITES[e] && new URL(SITES[e]).host).filter(Boolean));
+const SEARCH_HOSTS = new Set([...ENGINE_LIST.map(e => SITES[e] && new URL(SITES[e]).host).filter(Boolean), "www.google.com"]);
 
 // WhatsApp opens in the installed app; the web version is only the fallback.
 function waApp(url) {
@@ -391,7 +408,7 @@ function bindCard(li, r) {
   if (r.ok && r.emails) li.querySelector(".say").innerHTML = r.emails.map(m => `<div>• <b>${esc(m.from)}</b>: ${esc(m.subject)}${m.warning ? ` <span class="tag block">${esc(m.warning)}</span>` : ""}</div>`).join("");
   pulseApp(r.tool);
 }
-const openLabel = r => ({ call_person: r.open?.startsWith("tel:") ? "Call" : "Open WhatsApp", send_message: r.via === "instagram" ? "Open Instagram" : "Open WhatsApp · tap Send", add_to_cart: "See results", draft_message: "Open WhatsApp · tap Send", send_email: "Open email", draft_email: "Open the draft", directions: "Start in Maps", play: "Play", web_search: "See results", open_app: "Open" })[r.tool] || "Open";
+const openLabel = r => ({ call_person: r.open?.startsWith("tel:") ? "Call" : "Open WhatsApp", send_message: r.via === "instagram" ? "Open Instagram" : "Open WhatsApp · tap Send", add_to_cart: "See results", draft_message: "Open WhatsApp · tap Send", send_email: "Open email", draft_email: "Open the draft", directions: "Open Maps again", play: "Play", web_search: "See results", open_app: "Open" })[r.tool] || "Open";
 const TOOL_APP = { order_food: "swiggy", pay: "razorpay", add_event: "calendar", list_events: "calendar", draft_message: "whatsapp", send_message: "whatsapp", send_email: "gmail", draft_email: "gmail", read_email: "gmail", directions: "maps", play: "youtube", web_search: "youtube", business_brief: "books", chase_unpaid: "books" };
 function pulseApp(tool) {
   const el = document.querySelector(`.apps li[data-id="${TOOL_APP[tool]}"]`);
@@ -407,6 +424,8 @@ function onAction(e) {
   }
   if (e.phase === "start") cards.set(e.id, actCard({ id: e.id, title: e.title }));
   else {
+    // What the brain was asked to open opens by itself, like a direct command. Never a message or a payment page.
+    if (e.via === "brain" && e.ok && e.open && ["directions", "open_app", "web_search", "play", "send_email", "show_alarms"].includes(e.tool)) openLink(e.open, e, !!e.go);
     stats.actions++; if (e.level === "block") stats.blocked++; updateStats();
     bindCard(cards.get(e.id) || actCard({ id: e.id, title: e.title }), e);
     cards.delete(e.id);
@@ -421,18 +440,22 @@ function showOk(a) {
   document.body.classList.add(a.level === "fingerprint" ? "danger" : "alert");
   $("#ok-tag").textContent = a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK";
   $("#ok-title").textContent = a.title;
-  $("#ok-detail").textContent = a.detail || "";
+  $("#ok-detail").textContent = a.edit ? "Check it, change anything you like, then send." : a.detail || "";
+  const box = $("#ok-edit"), NAMES = { to: "To", cc: "Cc", subject: "Subject", text: "Message" };
+  box.hidden = !a.edit;
+  box.innerHTML = a.edit ? Object.entries(a.edit).map(([k, v]) => `<label>${NAMES[k] || k}${k === "text" ? `<textarea data-k="${k}" rows="8">${esc(v)}</textarea>` : `<input data-k="${k}" value="${esc(v)}" autocomplete="off">`}</label>`).join("") : "";
+  $("#ok-yes").textContent = a.tool === "send_email" ? "Send it" : "Yes, do it";
   $("#ok-why").textContent = "Why: " + (a.reason || "");
   $("#ok-confirm").hidden = a.level === "fingerprint";
   $("#ok-finger").hidden = a.level !== "fingerprint";
   $("#f-fill").style.strokeDashoffset = 339.3; $("#finger").classList.remove("done");
   sfx.alert();
-  speak(a.level === "fingerprint" ? `${a.title}. I need your fingerprint.` : `${a.title}. Shall I?`);
+  speak(a.level === "fingerprint" ? `${a.title}. I need your fingerprint.` : a.edit ? `${a.title}, subject ${a.edit.subject}. Check it, then say send it.` : `${a.title}. Shall I?`);
   if (native && document.hidden) native.notify({ title: a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK", body: a.title });
   clearInterval(showOk.t);
   const end = a.at + a.timeoutMs;
   showOk.t = setInterval(() => { const s = Math.max(0, Math.round((end - Date.now()) / 1000)); $("#ok-timer").textContent = s + " s"; }, 250);
-  if (a.level === "confirm") setTimeout(() => $("#ok-yes").focus(), 50);
+  if (a.level === "confirm" && !a.edit) setTimeout(() => $("#ok-yes").focus(), 50);
   if (a.level === "fingerprint") fingerprint.open();
 }
 function hideOk() {
@@ -443,9 +466,10 @@ function hideOk() {
 async function answerOk(yes) {
   if (!pendingOk) return;
   const id = pendingOk.id;
+  const edits = yes && pendingOk.edit ? Object.fromEntries([...document.querySelectorAll("#ok-edit [data-k]")].map(i => [i.dataset.k, i.value])) : undefined;
   hideOk();
   yes ? sfx.ok() : sfx.no();
-  await post("/api/approve", { id, yes });
+  await post("/api/approve", { id, yes, ...(edits ? { edits } : {}) });
 }
 $("#ok-yes").onclick = () => answerOk(true);
 $("#ok-no").onclick = $("#ok-no2").onclick = () => answerOk(false);
@@ -550,7 +574,7 @@ function runText(text, likeVoice = $("#sim").checked) {
 }
 $("#cmd").onsubmit = e => { e.preventDefault(); const v = $("#cmd-in").value; $("#cmd-in").value = ""; runText(v); };
 // Examples in the empty command box, so it's clear what J.A.S.S.I can do.
-const EXAMPLES = ["Set a timer for 10 minutes", "Read my emails", "Remind me to call Riya at 6 pm", "Open YouTube and search lo-fi music", "Directions to the nearest metro", "Order my usual"];
+const EXAMPLES = ["Wake me up at 7 am", "Remind me to call Riya at 6 pm", "Schedule a meeting tomorrow at 3", "Open Myntra and search skirt", "Navigate to the nearest metro", "Is the Boat Airdopes 141 worth buying?", "Did Riya reply?"];
 let exI = -1;
 setInterval(() => {
   const i = $("#cmd-in");
@@ -691,6 +715,7 @@ $("#reactor").onclick = talkNow;
 $("#reactor").onkeydown = e => { if (e.key === "Enter") talkNow(); };
 document.addEventListener("keydown", e => {
   if (!$("#ok").hidden) {
+    if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;   // typing in the email: Enter is a new line
     if (e.key === "Escape") answerOk(false);
     if (e.key === "Enter" && pendingOk?.level === "confirm") answerOk(true);
     return;
@@ -789,6 +814,7 @@ function showTab(name, focus = false) {
   }
   if (focus) $("#tab-btn-" + name).focus();
   LS.set("jassi.tab", name);
+  if (name === "schedule" && S) loadSchedule();
 }
 $(".ltabs").onclick = e => { const b = e.target.closest(".ltab"); if (b) showTab(b.dataset.tab); };
 $(".ltabs").onkeydown = e => {
@@ -821,16 +847,6 @@ function renderMoney() {
   $(".rules").innerHTML = `<div><i class="dot g"></i>${auto > 0 ? `Under ${inr(auto)} · <b>pays on its own</b>` : `<b>Every payment asks you</b>`}</div>
     <div><i class="dot a"></i>${inr(auto)} or more · <b>your fingerprint</b></div><div><i class="dot r"></i>Bank &amp; UPI apps · <b>locked</b></div>`;
 }
-let timers = [];
-function renderUpcoming() {
-  const items = [
-    ...timers.filter(t => t.fireAt > Date.now()).map(t => ({ t: t.fireAt, label: "⏱ " + t.label, live: true })),
-    ...S.events.map(e => ({ t: e.when, label: "📅 " + e.title, ics: `/api/ics/${e.id}` })),
-  ].sort((a, b) => a.t - b.t).slice(0, 6);
-  setCount("#count-schedule", items.length);
-  $("#upcoming").innerHTML = items.length ? items.map(x => `<li><span>${esc(x.label)}${x.ics ? ` <a href="${x.ics}" title="Add to my calendar">.ics</a>` : ""}</span><span class="t">${x.live ? countdown(x.t) : hhmm(x.t)}</span></li>`).join("") : `<li class="empty">Nothing yet</li>`;
-}
-const countdown = t => { const s = Math.max(0, Math.round((t - Date.now()) / 1000)); return s >= 3600 ? hhmm(t) : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 function renderDiary() {
   // In the cloud the diary is private to you and downloads as one file; locally it's a folder on this computer.
   $("#diary-path").innerHTML = S.host === "node" ? esc("Saved " + S.diaryDir) : `🔒 Only you can see this · <a href="/api/diary.md" download>Download it</a>`;
@@ -850,8 +866,8 @@ async function refresh() {
   S = await res.json();
   setHereUser(S.me?.email);
   parser = new Parser(S.contacts, S.blocked);
-  timers = S.timers;
-  renderMoney(); renderUpcoming(); renderDiary(); updateStats(); renderApps(); renderMe();
+  setTimers(S.timers);
+  renderMoney(); renderDiary(); updateStats(); renderApps(); renderMe(); renderSent();
   const b = $("#pill-brain");
   b.classList.toggle("on", S.brain.on); b.classList.toggle("warn", !S.brain.on);
   b.lastChild.textContent = S.brain.on ? "AI brain on" : "AI brain offline";
@@ -864,12 +880,14 @@ async function refresh() {
 const headsUp = new Set();
 let lastMinute = "";
 function jarvisTick(now) {
-  for (const e of S?.events || []) {
+  const all = [...scheduleEvents(), ...(S?.events || [])];
+  for (const e of new Map(all.map(x => [x.id, x])).values()) {
     const mins = Math.round((e.when - now) / 60000);
     if (mins > 0 && mins <= 10 && !headsUp.has(e.id)) {
       headsUp.add(e.id);
       const line = `Heads up: ${e.title} starts in ${mins} minute${mins === 1 ? "" : "s"}.`;
       toast("Coming up", line, "ring", { label: "OK", fn: () => {} });
+      sfx.alert();
       speak(line);
       native?.notify({ title: "Coming up", body: line });
     }
@@ -881,18 +899,10 @@ function jarvisTick(now) {
     post("/api/tool", { name: "protocol_run", args: { name: p.name, scheduled: true } }).then(r => { if (r?.say) speak(r.say); }).catch(() => {});
 }
 
-// timers ring here
+// reminders and timers ring here
 setInterval(() => {
-  const now = Date.now();
-  try { jarvisTick(now); } catch {}
-  for (const t of timers) if (!t.rang && t.fireAt <= now) {
-    t.rang = true; sfx.ring();
-    const tt = toast(t.label === "Timer" ? "Time's up" : t.label === "Alarm" ? "Alarm" : "Reminder", t.label, "ring", { label: "OK", fn: () => {} });
-    speak(t.label === "Timer" ? "Your timer is done." : `Reminder: ${t.label}`);
-    native?.notify({ title: t.label === "Timer" ? "Time's up" : t.label === "Alarm" ? "Alarm" : "Reminder", body: t.label });
-    setTimeout(() => tt.remove(), 30000);
-  }
-  if (S) renderUpcoming();
+  try { jarvisTick(Date.now()); } catch {}
+  if (S) ringTick();
 }, 1000);
 
 // ================================================================ live events from the server
@@ -904,8 +914,11 @@ function connect() {
   es.addEventListener("approval", e => showOk(JSON.parse(e.data)));
   es.addEventListener("approval_done", e => { const d = JSON.parse(e.data); if (pendingOk?.id === d.id) hideOk(); });
   es.addEventListener("diary", e => { const d = JSON.parse(e.data); S.diary.unshift(d); renderDiary(); });
-  es.addEventListener("timer", e => { timers.push(JSON.parse(e.data)); renderUpcoming(); });
-  es.addEventListener("calendar", () => refresh());
+  es.addEventListener("timer", e => addTimer(JSON.parse(e.data)));
+  es.addEventListener("calendar", () => { refresh(); loadSchedule(); });
+  es.addEventListener("native", e => onShell(JSON.parse(e.data)));
+  es.addEventListener("sent", () => refresh());
+  es.addEventListener("report", e => showReport(JSON.parse(e.data)));
   es.addEventListener("thinking", () => setMode("thinking"));
   es.addEventListener("brain", () => refresh());
   es.onerror = () => live(false);
@@ -977,6 +990,8 @@ async function boot() {
   if (con) toast("Connected", con === "gmail" || con === "calendar" ? `${con === "gmail" ? "Gmail" : "Google Calendar"} is connected. I'll use your real one now.` : `${con} is connected.`);
   if (q.get("error")) toast("Something went wrong", q.get("error"));
   if (q.toString()) history.replaceState(null, "", location.pathname);
+  loadSchedule(); watchReplies();
+  if (s.report) showReport(s.report);
   if (!s.onboarded) return openOnboarding(back === "onboard" ? 2 : 0);
   if (back === "settings") return openSettings("apps");
   ready();
@@ -990,14 +1005,17 @@ async function ensurePaired() {
   const have = LS.get(deviceKey());
   const online = devs => (devs || []).some(d => d.id === have && d.online);
   if (have && online(S.devices)) return;
-  if (have && (S.devices || []).some(d => d.id === have)) {
+  const known = have && (S.devices || []).some(d => d.id === have);
+  // Without screen control the phone never "checks in": that's normal, so its pairing (and its reminders) stay.
+  if (known && (await native.permissions().catch(() => null))?.screen !== "granted") return;
+  if (known) {
     await new Promise(r => setTimeout(r, 4000));
     const st = await fetch("/api/state", { headers: hereHeaders() }).then(r => r.json()).catch(() => null);
     if (online(st?.devices)) return;
     post("/api/device/unpair", { deviceId: have }).catch(() => {});
   }
   const names = { android: "Android phone", macos: "Mac", windows: "Windows PC" };
-  const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device" });
+  const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device", replaces: have || "" });
   if (!r.token) return;
   const ok = await native.pair({ server: location.origin, deviceId: r.deviceId, token: r.token }).catch(() => null);
   if (ok?.ok) LS.set(deviceKey(), r.deviceId); else post("/api/device/unpair", { deviceId: r.deviceId });
@@ -1045,6 +1063,7 @@ function renderMe() {
 }
 $("#btn-settings").onclick = () => openSettings();
 $("#btn-me").onclick = () => openSettings("account");
+initAssist({ getS: () => S, post, get: url => fetch(url, { headers: hereHeaders() }).then(r => r.json()), refresh: () => refresh().catch(() => {}), toast, speak, sfx, result: r => afterResult(r) });
 initSetup({
   getS: () => S, refresh, toast, runText: t => runText(t), ready, unpair,
   prefs: { talkBack: () => talkBack, setTalkBack: v => { talkBack = v; LS.set("jassi.voice", v ? "on" : "off"); $("#btn-voice").setAttribute("aria-pressed", v); },

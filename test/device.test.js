@@ -179,7 +179,8 @@ test("email: drafts never send, sends ask first, addresses can't smuggle headers
   const d0 = await call("draft_email", { to: "Rahul", text: "The deck is ready" }, { origin: "you" });
   assert.equal(d0.level, "auto"); assert.ok(d0.open.startsWith("mailto:"));
   // connected, reading only: say how to fix it
-  rt.google = { has: k => k === "gmail", canWrite: () => false, draftEmail: m => drafted.push(m), sendEmail: m => sent.push(m) };
+  rt.google = { has: k => k === "gmail", canWrite: () => false, findAddresses: async who => who === "Rahul" ? [{ name: "Rahul Verma", email: "rahul@work.in", n: 4 }] : [],
+    draftEmail: async m => { drafted.push(m); return { id: "d1" }; }, sendEmail: async m => { sent.push(m); return { id: "m1", threadId: "t1", confirmed: true, checked: true }; } };
   assert.match((await call("draft_email", { to: "Rahul", text: "Hi" }, { origin: "you" })).say, /Reconnect Gmail/);
   // connected with writing: a real draft, still no question; a send asks first
   rt.google.canWrite = () => true;
@@ -187,7 +188,8 @@ test("email: drafts never send, sends ask first, addresses can't smuggle headers
   assert.equal(d1.ok, true); assert.equal(d1.level, "auto"); assert.equal(drafted.length, 1); assert.equal(sent.length, 0);
   assert.equal(asked.length, 0);
   const s1 = await call("send_email", { to: "someone@example.com", text: "Hello" }, { origin: "brain" });
-  assert.equal(s1.level, "confirm"); assert.equal(s1.sent, true); assert.equal(sent[0].to, "someone@example.com");
+  assert.equal(s1.level, "confirm"); assert.equal(s1.sent, true); assert.deepEqual(sent[0].to, ["someone@example.com"]);
+  assert.deepEqual(drafted[0].to, ["rahul@work.in"]);   // the real address from your mail, never a made-up demo one
   assert.equal((await call("draft_email", { to: "Rahul", text: "x" }, { origin: "content" })).level, "confirm");      // started by something it read
   assert.equal((await call("send_email", { to: "Bob <b@x.com>", text: "x" }, { origin: "you" })).level, "need");       // not a plain address
   rt.google = null;

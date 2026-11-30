@@ -12,7 +12,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // request came from (its user agent) decides instead: asked from a Mac, only Macs; from Android, only Android.
 const here = new AsyncLocalStorage();
 const cleanPage = p => (/^pg_[a-f0-9]{16}$/.test(String(p || "")) ? String(p) : "");
-export const withDevice = (id, fn, platform = "", page = "") => here.run({ id: String(id || ""), platform: String(platform || ""), page: cleanPage(page) }, fn);
+const SHELL = ["openApp", "navigate", "clock", "reminders", "messages"];
+const cleanCan = v => String(v || "").split(",").filter(x => SHELL.includes(x));
+export const withDevice = (id, fn, platform = "", page = "", can = "") => here.run({ id: String(id || ""), platform: String(platform || ""), page: cleanPage(page), can: cleanCan(can) }, fn);
+// What the asking page's own native app can do for it (shell.js). Empty in a plain browser or an older app.
+export const hereCan = () => here.getStore()?.can || [];
 export function hereDevice() {
   const id = here.getStore()?.id || "";
   return id && rt.state?.devices?.[id] ? id : "";

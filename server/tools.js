@@ -8,11 +8,15 @@ import { SITES, APP_ALIAS } from "../public/reflex.js";
 import { deviceOp, deviceSay, SESSION_MS, allScanned, findScanned, targetFor, isOnline } from "./device.js";
 import { phoneApp, readScreen, sendMessage, readyChat, unreadyChat, play as playOnPhone, addToCart, openIn, openLinkOnPhone, searchInApp, media, volume, SHOPS } from "./phone.js";
 import { lockedReason } from "./catalog.js";
-import { isEmail } from "./mime.js";
 import { findRemote, callRemote } from "./mcpclient.js";
 import { localTool, findLocal, localSummary, localEntries, localSpaces } from "./local.js";
 import { declare } from "./types.js";
 import { jarvisTools } from "./jarvis.js";
+import { scheduleTools } from "./schedule.js";
+import { mailTools } from "./mail.js";
+import { replyTools, recordSent } from "./replies.js";
+import { researchTools } from "./research.js";
+import { shell, canShell, shellSay } from "./shell.js";
 
 const inr = n => "₹" + Number(n).toLocaleString("en-IN");
 const DEP = /\b(the eta|eta|delivery time|when (it|the food|the order) (arrives|comes)|the order|it arrives)\b/i;
@@ -38,12 +42,6 @@ function instaHandle(who) {
   const m = w.match(/^@([a-z0-9._]{1,30})$/i);
   if (m) return m[1].toLowerCase();
   return findContact(w)?.instagram?.replace(/^@/, "") || "";
-}
-// A contact's name or a plain address -> where the email goes. Anything else is refused (no header tricks).
-function mailTo(who) {
-  const c = findContact(who);
-  if (c?.email) return { to: c.email, name: c.name };
-  return isEmail(String(who || "").trim()) ? { to: String(who).trim(), name: String(who).trim() } : null;
 }
 function findDish(item) {
   const i = String(item || "usual").toLowerCase().replace(/^(my|the|a|an|some)\s+/, "").replace(/\s+(please|again)$/, "");
@@ -77,6 +75,20 @@ const SEARCH = {
 // Shopping apps, by the name people say -> the name on the phone.
 export const SHOP_NAMES = { amazon: "Amazon", flipkart: "Flipkart", myntra: "Myntra", ajio: "AJIO", meesho: "Meesho", nykaa: "Nykaa",
   "nykaa fashion": "Nykaa Fashion", tatacliq: "Tata CLiQ", "tata cliq": "Tata CLiQ", jiomart: "JioMart", snapdeal: "Snapdeal", bigbasket: "BigBasket" };
+// Android package names of the shopping apps, so the phone finds them even before its app list was read.
+const SHOP_PACKAGES = { amazon: ["in.amazon.mshop.android.shopping"], flipkart: ["com.flipkart.android"], myntra: ["com.myntra.android"], ajio: ["com.ril.ajio"],
+  meesho: ["com.meesho.supply"], nykaa: ["com.fsn.nykaa"], "nykaa fashion": ["com.fsn.nds"], tatacliq: ["com.tul.tatacliq"], "tata cliq": ["com.tul.tatacliq"],
+  jiomart: ["com.jpl.jiomart"], snapdeal: ["com.snapdeal.main"], bigbasket: ["com.bigbasket.mobileapp"] };
+// The J.A.S.S.I app on the asking phone opens an installed app itself (no screen control needed).
+// -> a result, or null when this device's app can't.
+async function openWithApp(name, { url = "", id = "", label = name, search = false } = {}) {
+  if (!canShell("openApp")) return null;
+  const r = await shell("openApp", { name: label, id, packages: SHOP_PACKAGES[name] || [], url, search });
+  if (!r) return null;
+  if (r.ok) return { opened: true, how: r.how, id: String(r.id || id), name: cut(r.name, 60) || label };
+  if (r.error === "not_installed") return { opened: false };
+  throw new Oops(shellSay(r.error));
+}
 // A shopping search inside the app on the user's phone. The app's own search page when it takes the link; when it only
 // opens its home screen, the search is typed into its search bar. Null when there's no such app to work with.
 async function shopSearch(engine, q, url) {
@@ -91,6 +103,8 @@ async function shopSearch(engine, q, url) {
   const typed = await searchInApp(phone, q).then(() => true, () => false);
   return { say: typed ? `Searched ${app.name} for "${q}".` : `I opened ${app.name}, but couldn't type in its search bar. Tap search and type "${q}".`, app: open, searched: typed };
 }
+
+const travelMode = m => { const t = String(m || "").toLowerCase(); return /walk|foot/.test(t) ? "walking" : /bik|cycl/.test(t) && !/motor|two/.test(t) ? "bicycling" : /two|motor|scoot/.test(t) ? "two-wheeler" : /transit|metro|bus|train|public/.test(t) ? "transit" : "driving"; };
 
 // ---- screen control (the native apps): which app is in front, and may J.A.S.S.I work in it?
 const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -164,38 +178,6 @@ export const TOOLS = [
     },
   },
   {
-    name: "add_event", kind: "self", app: "calendar",
-    description: "Add an event to the user's calendar. 'when' is epoch milliseconds. If the title is about a food delivery and no time is given, the last order's arrival time is used.",
-    inputSchema: S({ title: str("event title"), when: { type: "number", description: "start time, epoch ms" } }, ["title"]),
-    title: a => `Add "${a.title}" to calendar`,
-    prep(a) { if (!a.when && (DEP.test(a.title) || /deliver/i.test(a.title)) && lastEta()) a.when = lastEta(); },
-    check: a => need(a.when, "When is it? Say a time, like 'at 6 pm'."),
-    async run(a) {
-      const ev = { id: uid("ev"), title: a.title, when: Number(a.when) };
-      rt.state.events.push(ev); rt.save(); rt.bus.emit("calendar", ev);
-      if (rt.google?.has("calendar")) {
-        const g = await rt.google.addEvent(ev.title, ev.when);
-        return { say: `Added "${ev.title}" to your Google Calendar at ${hhmm(ev.when)}.`, ...ev, when_text: hhmm(ev.when), open: g.htmlLink, google: true };
-      }
-      return { say: `Added "${ev.title}" at ${hhmm(ev.when)}.`, ...ev, when_text: hhmm(ev.when), ics: `/api/ics/${ev.id}` };
-    },
-  },
-  {
-    name: "list_events", kind: "read", app: "calendar",
-    description: "List today's and upcoming calendar events.",
-    inputSchema: S({}),
-    title: () => "Check calendar",
-    async run() {
-      if (rt.google?.has("calendar")) {
-        const evs = await rt.google.listEvents();
-        return { say: evs.length ? `Next on your Google Calendar: ${evs.slice(0, 3).map(e => `${e.title} at ${e.when_text}`).join(", ")}.` : "Your Google Calendar is free for now.", events: evs, google: true };
-      }
-      const up = rt.state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when);
-      const meet = rt.demo.business.meetings_today.map(m => `${m.time} ${m.title}`);
-      return { say: up.length ? `Next: ${up.slice(0, 3).map(e => `${e.title} at ${hhmm(e.when)}`).join(", ")}.` : `Nothing new. Business meetings today: ${meet.join(", ")}.`, events: up.map(e => ({ ...e, when_text: hhmm(e.when) })), meetings: rt.demo.business.meetings_today };
-    },
-  },
-  {
     name: "draft_message", kind: "send", app: "phone", passthrough: true,
     description: "Same as send_message on WhatsApp (kept for old scripts): the chat is found by its name in WhatsApp and the user is asked before it's sent. Mentioning 'the ETA' fills in the last order's arrival time.",
     inputSchema: S({ to: str("the chat's name as the user said it"), text: str("the message") }, ["to", "text"]),
@@ -203,38 +185,6 @@ export const TOOLS = [
     prep(a) { if (DEP.test(a.text || "") && lastEta()) a.text = `Hey! My food arrives at ${hhmm(lastEta())}.`; },
     check(a) { need(String(a.to || "").trim(), "Who should I send it to?"); need(a.text, "What should I say?"); },
     run: (a, ctx) => call("send_message", { to: a.to, text: a.text, via: "whatsapp" }, ctx),   // checked, asked and logged there
-  },
-  {
-    name: "draft_email", kind: "self", app: "gmail",
-    description: "Write an email and leave it in the user's Gmail Drafts for them to read over and send. Nothing is sent. Use this whenever the user says draft, or when they haven't clearly asked to send.",
-    inputSchema: S({ to: str("contact name or email"), subject: str("subject"), text: str("body") }, ["to", "text"]),
-    title: a => `Draft an email to ${a.to}`,
-    check(a) { need(mailTo(a.to), `I don't know "${a.to}". Say their email address.`); need(a.text, "What should the email say?"); },
-    async run(a) {
-      const { to, name } = mailTo(a.to), subject = a.subject || "Quick note";
-      if (rt.google?.has("gmail")) {
-        need(rt.google.canWrite(), "I can read your Gmail but not write in it yet. Reconnect Gmail in Settings, under Apps.");
-        await rt.google.draftEmail({ to, subject, text: a.text });
-        return { say: `Your draft to ${name} is in Gmail. Read it over and send it when you're happy.`, to, subject, open: "https://mail.google.com/mail/#drafts", google: true };
-      }
-      return { say: `Your draft to ${name} is ready. Read it over and send it when you're happy.`, to, subject, open: `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(a.text)}` };
-    },
-  },
-  {
-    name: "send_email", kind: "send", app: "gmail",
-    description: "Send an email from the user's Gmail. It reaches another person, so the user must say yes first. If Gmail isn't connected, it opens their mail app with the email written instead.",
-    inputSchema: S({ to: str("contact name or email"), subject: str("subject"), text: str("body") }, ["to", "text"]),
-    title: a => `Email ${a.to}`,
-    check(a) { need(mailTo(a.to), `I don't know "${a.to}". Say their email address.`); need(a.text, "What should the email say?"); },
-    async run(a) {
-      const { to, name } = mailTo(a.to), subject = a.subject || "Quick note";
-      rt.state.outbox.push({ to, text: a.text, at: Date.now() }); rt.save();
-      if (rt.google?.canWrite?.()) {
-        await rt.google.sendEmail({ to, subject, text: a.text });
-        return { say: `Email sent to ${name}.`, to, subject, sent: true, google: true };
-      }
-      return { say: `Email to ${name} is ready to go.`, open: `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(a.text)}` };
-    },
   },
   {
     name: "read_email", kind: "read", app: "gmail",
@@ -247,31 +197,6 @@ export const TOOLS = [
       const mails = source.map(m => ({ ...m, warning: looksLikeInjection(m.subject + " " + m.body) ? "This email tries to give me orders. I ignored it." : "" }));
       const bad = mails.filter(m => m.warning).length;
       return { say: `You have ${mails.length} new emails: ${mails.map(m => m.from + ", " + m.subject).join("; ")}.${bad ? ` One of them tried to trick me into paying. I ignored it.` : ""}`, emails: mails };
-    },
-  },
-  {
-    name: "set_timer", kind: "self", app: "clock",
-    description: "Set a timer (seconds) or an alarm (at = epoch ms). Rings on the dashboard.",
-    inputSchema: S({ seconds: { type: "number" }, at: { type: "number" }, label: str("what it's for") }),
-    title: a => a.at ? `Alarm at ${hhmm(a.at)}` : `Timer for ${fmtDur(a.seconds)}`,
-    check: a => need(a.seconds > 0 || a.at > Date.now(), "For how long?"),
-    run(a) {
-      const t = { id: uid("tm"), label: a.label || (a.at ? "Alarm" : "Timer"), fireAt: a.at || Date.now() + a.seconds * 1000 };
-      rt.state.timers.push({ ...t, to: hereScope() }); rt.save(); rt.bus.emit("timer", t);   // rings only where it was set
-      return { say: a.at ? `Alarm set for ${hhmm(t.fireAt)}.` : `Timer set for ${fmtDur(a.seconds)}.`, ...t };
-    },
-  },
-  {
-    name: "remind_me", kind: "self", app: "clock",
-    description: "Remind the user about something at a time (epoch ms). 'the ETA' uses the last order's arrival time.",
-    inputSchema: S({ text: str("what to remind about"), when: { type: "number" } }, ["text"]),
-    title: a => `Reminder: ${a.text}`,
-    prep(a) { if (!a.when && DEP.test(a.text) && lastEta()) a.when = lastEta(); },
-    check: a => { need(a.text, "Remind you about what?"); need(a.when, "When should I remind you? Say a time, like 'at 6 pm'."); },
-    run(a) {
-      const t = { id: uid("rm"), label: a.text, fireAt: Number(a.when) };
-      rt.state.timers.push({ ...t, to: hereScope() }); rt.save(); rt.bus.emit("timer", t);
-      return { say: `I'll remind you at ${hhmm(t.fireAt)}: ${a.text}.`, ...t };
     },
   },
   {
@@ -291,6 +216,15 @@ export const TOOLS = [
     check: a => need(a.q, "Search for what?"),
     async run(a) {
       const url = SEARCH[a.engine](encodeURIComponent(a.q)), shop = SHOP_NAMES[a.engine];
+      if (!a.web && canShell("openApp") && a.engine !== "google") {
+        const found = findScreenApp(a.engine), r = await openWithApp(a.engine, { url, id: found?.id, label: shop || found?.name || a.engine, search: true });
+        if (r?.opened) {
+          const app = { id: r.id, name: r.name };
+          if (r.how !== "home" || !shop) return { say: `Searching ${r.name} for "${a.q}".`, app };
+          return await shopSearch(a.engine, a.q, url) || { say: `I opened ${r.name}. Its app doesn't take a search link, so tap search and type "${a.q}". With screen control on, I can type it for you.`, app, searched: false };
+        }
+        if (r && shop) return { say: `${shop} isn't installed on your phone, so I'm searching its website for "${a.q}".`, open: url };
+      }
       if (shop && !a.web) { const done = await shopSearch(a.engine, a.q, url); if (done) return done; }
       // On the phone, YouTube, Spotify, Blinkit… searches open in the app itself.
       const inApp = a.engine !== "google" && !a.web && await openLinkOnPhone(url).catch(() => null);
@@ -314,11 +248,21 @@ export const TOOLS = [
   },
   {
     name: "directions", kind: "link", app: "maps",
-    description: "Open Google Maps directions to a place.",
-    inputSchema: S({ to: str("destination") }, ["to"]),
+    description: "Start navigation in Google Maps to a place. It opens and starts by itself: never tell the user to tap Start. 'mode': driving (default), walking, two-wheeler, bicycling or transit.",
+    inputSchema: S({ to: str("destination, as the user said it"), mode: str("driving | walking | two-wheeler | bicycling | transit") }, ["to"]),
+    prep(a) { a.mode = travelMode(a.mode); a.to = String(a.to || "").trim().slice(0, 200); },
     title: a => `Directions to ${a.to}`,
     check: a => need(a.to, "Where to?"),
-    run: a => ({ say: `Directions to ${a.to}. Tap Start.`, open: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(a.to + ", " + rt.demo.user.city)}` }),
+    async run(a) {
+      const open = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(a.to)}&travelmode=${a.mode}${a.mode === "transit" ? "" : "&dir_action=navigate"}`;
+      const by = a.mode === "driving" ? "" : ` (${a.mode === "transit" ? "public transport" : a.mode})`;
+      const r = await shell("navigate", { to: a.to, mode: a.mode });
+      if (!r) return { say: `Opening Google Maps for ${a.to}${by}.`, open, go: true };
+      if (!r.ok) { if (r.error === "locked" || r.error === "timeout") throw new Oops(shellSay(r.error)); return { say: `I couldn't open the Google Maps app, so I'm opening directions to ${a.to} in your browser.`, open, go: true }; }
+      const help = r.location === "off" ? " Your phone's location is off: turn it on so Maps can guide you." : r.permission === false ? " Google Maps doesn't have location permission yet: allow it when it asks." : "";
+      if (r.how === "web") return { say: `Google Maps isn't installed or is turned off, so I opened directions to ${a.to} in your browser.${help}`, how: "web" };
+      return { say: `${a.mode === "transit" ? "Showing public transport routes" : "Navigating"} to ${a.to}${by} in Google Maps.${help}`, how: r.how, navigating: a.mode !== "transit" };
+    },
   },
   {
     name: "open_app", kind: "link", app: "browser",
@@ -328,11 +272,16 @@ export const TOOLS = [
     check: a => {
       const t = String(a.app).toLowerCase().trim();
       if (rt.demo.blocked_apps.includes(t)) return;
-      need(findScreenApp(t) || siteFor(t), `I couldn't find "${a.app}" on your device or as a website.`);
+      need(findScreenApp(t) || siteFor(t) || canShell("openApp"), `I couldn't find "${a.app}" on your device or as a website.`);
     },
     async run(a) {
       const t = String(a.app).toLowerCase().trim(), app = a.web ? null : findScreenApp(t), url = siteFor(t);
       if (app && lockedReason(app)) throw new Oops(deviceSay("blocked_app"));
+      if (!a.web) {
+        const label = app?.name || SHOP_NAMES[t] || t, r = await openWithApp(t, { id: app?.id, label, url: url || "" });
+        if (r?.opened) return { say: `Opening ${r.name}.`, app: { id: r.id, name: r.name } };
+        if (r) { need(url, `${label} isn't installed on your phone.`); return { say: `${label} isn't installed on your phone, so I'm opening its website.`, open: url }; }
+      }
       if (app) {
         try {
           await onDevice("open_app", { id: app.id }, targetOf(app.id));
@@ -449,6 +398,7 @@ export const TOOLS = [
     // While the user is asked: the chat opened and the words in its box (not sent), on a device that can.
     ready: a => a.via === "whatsapp" && phoneApp("whatsapp") ? readyChat({ to: chatName(a.to), text: a.text }) : Promise.resolve(null),
     unready: a => { if (a.via === "whatsapp") unreadyChat({ to: chatName(a.to), text: a.text }); },
+    track: (a, r) => (r.sent ? { via: a.via, to: r.to, text: a.text, confirmed: r.sent === true } : null),
     async run(a, { ready } = {}) {
       const handle = a.via === "instagram" ? instaHandle(a.to) : "";
       const who = a.via === "whatsapp" ? chatName(a.to) : findContact(a.to)?.name || "@" + handle;
@@ -563,7 +513,7 @@ export const TOOLS = [
 ];
 
 export const byName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
-for (const t of jarvisTools({ call: (...a) => call(...a), byName, chatName })) { TOOLS.push(t); byName[t.name] = t; }
+for (const t of [...scheduleTools(), ...mailTools(), ...replyTools(), ...researchTools(), ...jarvisTools({ call: (...a) => call(...a), byName, chatName })]) { TOOLS.push(t); byName[t.name] = t; }
 const ASKS = { read: "runs on its own", self: "runs on its own (only changes the user's own stuff)", send: "asks the user first", spend: "needs the user's fingerprint" };
 // A tool that lives on a connected app's own MCP server ("notion/search"). Same shape as the built-in ones.
 function remoteTool(full) {
@@ -643,7 +593,8 @@ async function callTool(name, args = {}, { origin = "you", early = false, via = 
     let okId = null, stopSay = "";
     const prep = d.level === "confirm" && tool.ready ? tool.ready(a).catch(() => null) : null;
     prep?.then(r => { if (r?.stop && okId) { stopSay = r.stop; rt.approvals.answer(okId, false, "can't be done"); } });
-    const yes = await rt.approvals.request({ level: d.level, title, detail: tool.detail ? tool.detail(a) : describe(name, a, amount), tool: name, args: a, origin, reason: d.reason, onId: id => { okId = id; } });
+    const edit = tool.editable ? Object.fromEntries(tool.editable.map(k => [k, String(a[k] || "")])) : null;
+    const yes = await rt.approvals.request({ level: d.level, title, detail: tool.detail ? tool.detail(a) : describe(name, a, amount), tool: name, args: a, origin, reason: d.reason, onId: id => { okId = id; }, ...(edit ? { edit } : {}) });
     if (yes && prep) ready = await prep;
     if (!yes) {
       if (!stopSay) tool.unready?.(a);
@@ -655,7 +606,9 @@ async function callTool(name, args = {}, { origin = "you", early = false, via = 
   }
   try {
     const out = await tool.run(a, { ready });
-    const r = { ok: true, level: d.level, reason: d.reason, ...out, ...base, title, ms: Date.now() - t0, untrusted: !!tool.untrusted };
+    const r = { ok: true, level: d.level, reason: d.reason, ...out, ...(out.id ? { itemId: out.id } : {}), ...base, title: tool.editable ? tool.title(a) : title, ms: Date.now() - t0, untrusted: !!tool.untrusted };
+    const sent = tool.track?.(a, r);
+    if (sent) recordSent(sent);
     rt.diary({ title, tool: name, origin, decision: d.level === "auto" ? "auto" : d.level === "fingerprint" ? "approved with fingerprint" : "approved", reason: d.reason, result: out.say });
     rt.bus.emit("action", { phase: "end", ...r });
     return r;
@@ -670,7 +623,6 @@ async function callTool(name, args = {}, { origin = "you", early = false, via = 
 function describe(name, a, amount) {
   if (name === "order_food") { const d = findDish(a.item)?.[1]; return d ? `${d.name} from ${d.restaurant}. ${inr(d.price)} will be paid from your J.A.S.S.I wallet (test mode).` : ""; }
   if (name === "pay") return `${inr(amount)} to ${a.to}${a.note ? " for " + a.note : ""}. Razorpay test mode: no real money moves.`;
-  if (name === "send_email" || name === "draft_email") return `To ${mailTo(a.to)?.to || a.to}${a.subject ? ` · ${a.subject}` : ""}\n"${a.text}"`;
   if (name === "chase_unpaid") return rt.demo.business.overdue.map(o => `${o.customer} · ${inr(o.amount)} · ${o.days} days late`).join("\n");
   if (name === "draft_message") return `To ${a.to}: "${a.text}"`;
   if (name === "send_message") {
@@ -702,17 +654,28 @@ export function stepToCall(step) {
     case "sms": return ["send_sms", { to: a.to, text: a.text }];
     case "notifications": return ["notifications", {}];
     case "protocol": return ["protocol_run", { name: a.name }];
-    case "email": return ["send_email", { to: a.to, text: a.text }];
-    case "draft_email": return ["draft_email", { to: a.to, text: a.text }];
+    case "email": return ["send_email", { to: a.to, text: a.text, ...(a.subject ? { subject: a.subject } : {}) }];
+    case "draft_email": return ["draft_email", { to: a.to, text: a.text, ...(a.subject ? { subject: a.subject } : {}) }];
     case "chase_unpaid": return ["chase_unpaid", {}];
-    case "event": return ["add_event", { title: a.title, when: a.when || undefined }];
-    case "calendar_list": return ["list_events", {}];
-    case "timer": return ["set_timer", a.at ? { at: a.at, label: a.label } : { seconds: a.seconds, label: a.label }];
-    case "reminder": return ["remind_me", { text: a.text, when: a.when || undefined }];
+    case "event": return ["add_event", { title: a.title, when: a.when || undefined, ...(a.duration ? { duration_min: a.duration } : {}), ...(a.repeat ? { repeat: a.repeat } : {}) }];
+    case "event_move": return ["update_event", { event: a.event, on: a.on || undefined, when: a.when || undefined, keepDate: a.keepDate, keepTime: a.keepTime }];
+    case "event_delete": return ["delete_event", { event: a.event, on: a.on || undefined }];
+    case "calendar_list": return ["list_events", a.days ? { days: a.days } : {}];
+    case "timer": return ["set_timer", { seconds: a.seconds, label: a.label }];
+    case "alarm": return ["set_alarm", { time: a.time, ...(a.days ? { days: a.days } : {}), ...(a.label ? { label: a.label } : {}), ...(a.at ? { at: a.at } : {}) }];
+    case "alarm_edit": return ["edit_alarm", { time: a.time || "", new_time: a.to }];
+    case "alarm_cancel": return ["cancel_alarm", { time: a.time || "", ...(a.ringing ? { ringing: true } : {}) }];
+    case "alarm_snooze": return ["snooze_alarm", { minutes: a.minutes }];
+    case "alarm_show": return ["show_alarms", {}];
+    case "reminder": return ["remind_me", { text: a.text, when: a.when || undefined, ...(a.repeat ? { repeat: a.repeat } : {}) }];
+    case "reminder_move": return ["update_reminder", { reminder: a.reminder, when: a.when || undefined, keepDate: a.keepDate, keepTime: a.keepTime }];
+    case "reminder_delete": return ["delete_reminder", { reminder: a.reminder }];
+    case "research": return null;   // the brain researches it (app.js)
+    case "replies": return ["check_replies", a.to ? { to: a.to } : {}];
     case "note": return ["take_note", { text: a.text }];
     case "search": return ["web_search", { q: a.q, engine: a.engine, ...(a.web ? { web: true } : {}) }];
     case "play": return ["play", { q: a.q, where: a.where }];
-    case "directions": return ["directions", { to: a.to }];
+    case "directions": return ["directions", { to: a.to, ...(a.mode ? { mode: a.mode } : {}) }];
     case "open_app": return ["open_app", { app: a.app, ...(a.web ? { web: true } : {}) }];
     case "brief": return ["business_brief", {}];
     case "read_email": return ["read_email", {}];

@@ -38,7 +38,7 @@ export const clock = () => new Date().toLocaleTimeString("en-GB", { timeZone: TZ
 export const hhmm = ts => new Date(ts).toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit", hour12: true });
 
 export const DEFAULT_SETTINGS = { apps: {}, autoPayUnder: 5000, dailyCap: 10000 };
-export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], lastOrder: null, orders: [],
+export const freshState = () => ({ spent: { date: today(), amount: 0 }, payments: [], events: [], timers: [], outbox: [], sent: [], cancelled: [], lastOrder: null, orders: [],
   settings: { ...DEFAULT_SETTINGS, apps: {} }, onboarded: false });
 
 // ---------------------------------------------------------------- who may see what
@@ -53,7 +53,7 @@ export function sees(viewer = {}, to) {
   return to.device ? viewer.device === to.device : viewer.page === to.page;
 }
 // Started by a request, so shown only where it was asked. Everything else (diary, calendar, brain on/off) is the account's.
-const SCOPED = new Set(["action", "approval", "approval_done", "codemode", "thinking", "timer"]);
+const SCOPED = new Set(["action", "approval", "approval_done", "codemode", "thinking", "timer", "report"]);
 
 // ---------------------------------------------------------------- live event bus
 export function makeBus() {
@@ -77,10 +77,11 @@ export function makeApprovals(bus) {
   const pending = new Map();
   let seq = 0;
   return {
-    request({ level, title, detail, tool, args, origin, reason, onId }) {
+    request({ level, title, detail, tool, args, origin, reason, onId, edit }) {
       const id = "ok_" + (++seq) + "_" + Date.now().toString(36);
       onId?.(id);
-      const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: 60000 };
+      // `edit`: the fields you may change on the card before saying yes (an email); you get longer to read it.
+      const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: edit ? 300000 : 60000, ...(edit ? { edit } : {}) };
       const to = scopeOf();   // asked here: only here can see it or answer it
       return new Promise(resolve => {
         const finish = (yes, why) => {
@@ -96,9 +97,10 @@ export function makeApprovals(bus) {
     },
     // `from`: the device and page answering. Another device's question can't be answered from here (a test or the
     // server itself answers without one).
-    answer(id, yes, why, from) {
+    answer(id, yes, why, from, edits) {
       const p = pending.get(id);
       if (!p || (from && !sees(from, p.to))) return false;
+      if (yes && p.item.edit && edits) for (const k of Object.keys(p.item.edit)) if (typeof edits[k] === "string") p.item.args[k] = edits[k].slice(0, 20000);
       p.finish(!!yes, why || (yes ? "approved" : "declined"));
       return true;
     },

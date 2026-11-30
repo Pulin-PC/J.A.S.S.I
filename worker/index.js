@@ -5,11 +5,11 @@
 // Same tools, guard and MCP code as the Node version (server/*).
 import { DurableObject } from "cloudflare:workers";
 import demo from "../data/demo.json";
-import { withRt, makeBus, makeApprovals, freshState, today, hhmm, diaryHeader, diaryEntry, parseDiary } from "../server/runtime.js";
+import { withRt, makeBus, makeApprovals, freshState, today, diaryHeader, diaryEntry, parseDiary } from "../server/runtime.js";
 import { api } from "../server/api.js";
 import { record, KEEP_DAYS, KEEP_ROWS } from "../server/eventlog.js";
 import { makeDeviceHub, hashToken, viewerOf } from "../server/device.js";
-import { rawEmail } from "../server/mime.js";
+import { makeGoogle } from "../server/google.js";
 import { runScript } from "../server/sandbox.js";
 import { useEngineVariant } from "../server/isolate.js";
 import { newVariant } from "quickjs-emscripten-core";
@@ -115,47 +115,15 @@ export class JassiHub extends DurableObject {
     const has = k => !!hub.google?.refresh_token && (hub.google.scopes || []).some(s => s === SCOPES[k][0]);
     async function token() {
       const g = hub.google;
+      if (!g) throw new Error("not connected");
       if (g.access_token && g.expires_at > Date.now() + 60e3) return g.access_token;
       const t = await googleToken({ client_id: hub.env.GOOGLE_CLIENT_ID, client_secret: hub.env.GOOGLE_CLIENT_SECRET, grant_type: "refresh_token", refresh_token: g.refresh_token });
       g.access_token = t.access_token; g.expires_at = Date.now() + (t.expires_in || 3600) * 1000;
       hub.ctx.storage.put("google", g);
       return g.access_token;
     }
-    async function call(url, opts = {}) {
-      const res = await fetch(url, { ...opts, headers: { authorization: "Bearer " + await token(), "content-type": "application/json", ...(opts.headers || {}) } });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error("Google said: " + (data.error?.message || res.status));
-      return data;
-    }
-    const unescape = s => String(s || "").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
-    const gmail = (path, mail) => call("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { method: "POST", body: JSON.stringify(path === "drafts" ? { message: { raw: rawEmail(mail) } } : { raw: rawEmail(mail) }) });
-    return {
-      has,
-      canWrite: () => has("gmail") && (hub.google.scopes || []).includes(SCOPES.gmail[1]),
-      draftEmail: mail => gmail("drafts", mail),            // sits in your Drafts until you send it
-      sendEmail: mail => gmail("messages/send", mail),      // only ever called after your yes (guard kind "send")
-      get email() { return hub.google?.email || ""; },
-      async addEvent(title, when) {
-        const iso = t => new Date(t).toISOString();
-        return call("https://www.googleapis.com/calendar/v3/calendars/primary/events", { method: "POST",
-          body: JSON.stringify({ summary: title, start: { dateTime: iso(when), timeZone: "Asia/Kolkata" }, end: { dateTime: iso(when + 30 * 60e3), timeZone: "Asia/Kolkata" } }) });
-      },
-      async listEvents() {
-        const q = new URLSearchParams({ timeMin: new Date().toISOString(), singleEvents: "true", orderBy: "startTime", maxResults: "5" });
-        const d = await call("https://www.googleapis.com/calendar/v3/calendars/primary/events?" + q);
-        return (d.items || []).map(e => { const when = Date.parse(e.start?.dateTime || e.start?.date); return { title: e.summary || "(no title)", when, when_text: hhmm(when), link: e.htmlLink }; });
-      },
-      async latestEmails() {
-        const d = await call("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5&q=in%3Ainbox");
-        const out = [];
-        for (const m of d.messages || []) {
-          const x = await call(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
-          const h = n => (x.payload?.headers || []).find(y => y.name === n)?.value || "";
-          out.push({ from: h("From").replace(/\s*<.*>$/, "").replace(/"/g, ""), subject: h("Subject"), body: unescape(x.snippet) });
-        }
-        return out;
-      },
-    };
+    return makeGoogle({ token, has, email: () => hub.google?.email || "",
+      canWrite: () => has("gmail") && (hub.google.scopes || []).includes(SCOPES.gmail[1]) });
   }
 
   async fetch(request) {

@@ -3,7 +3,7 @@
 // safety guard), and its answer comes back here. No API key anywhere.
 //   Local (Node):  rt.brainLink  -> the bridge connected to this server
 //   Cloudflare:    rt.brainAsk   -> the shared brain router (one bridge serves every signed-in user, each in their own Claude process)
-import { hereDevice, herePlatform, hereScope } from "./device.js";
+import { hereDevice, herePlatform, hereScope, hereCan } from "./device.js";
 import { rt, TZ } from "./runtime.js";
 
 const waiting = new Map();
@@ -23,7 +23,7 @@ function quick(text) {
   const t = text.toLowerCase();
   if (/^(what('s| is) the )?time( is it| now)?\??$/.test(t)) return `It's ${new Date().toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit" })}.`;
   if (/^(what('s| is) )?(today'?s date|the date|what day is it)( today)?\??$/.test(t)) return `Today is ${new Date().toLocaleDateString("en-IN", { timeZone: TZ, weekday: "long", day: "numeric", month: "long" })}.`;
-  if (/what can you do|^help$/.test(t)) return "I can order food, pay, add to your calendar, write WhatsApp messages and emails, set timers, search, play music, give directions and brief you on your business. Try: order my usual and WhatsApp Riya the ETA.";
+  if (/what can you do|^help$/.test(t)) return "I can set alarms and reminders, run your calendar, send WhatsApp messages and emails and tell you who replied, open and search your apps, navigate, research a product before you buy, and play your music. Try: remind me to call Mom at 7 pm.";
   return null;
 }
 
@@ -35,13 +35,13 @@ export async function ask(text) {
   // One question at a time per person: the brain's tool calls carry no question id, so while a question is open its
   // device and page are the only ones they can reach. A second question waits for the first (the brain works them
   // one by one anyway), so one device's question never runs as another's.
-  const ctx = { id, tainted: false, from: hereDevice(), platform: herePlatform(), page: hereScope().page };   // tainted once the brain reads outside content
+  const ctx = { id, tainted: false, from: hereDevice(), platform: herePlatform(), page: hereScope().page, can: hereCan().join(",") };   // tainted once the brain reads outside content
   const before = rt.brainTurn || Promise.resolve();
   let done;
   rt.brainTurn = new Promise(r => { done = r; });
   await before;
   rt.brainCtx = ctx;
-  try { return await askNow(id, text); } finally { if (rt.brainCtx === ctx) rt.brainCtx = null; done(); }
+  try { const r = await askNow(id, text); return ctx.report ? { ...r, report: ctx.report } : r; } finally { if (rt.brainCtx === ctx) rt.brainCtx = null; done(); }
 }
 async function askNow(id, text) {
   rt.bus.emit("thinking", { id });

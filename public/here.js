@@ -18,5 +18,7 @@ export const pageId = (() => {
 
 // The paired device this app is (native apps only; a plain browser is just a page).
 export const hereId = () => (window.jassiNative ? LS.get("jassi.device." + who) || "" : "");
-export const hereHeaders = () => ({ "x-here-page": pageId, ...(hereId() ? { "x-here-device": hereId() } : {}) });
+// What this device's own app can do for J.A.S.S.I (server/shell.js). Empty in a browser or an older app.
+const can = () => ["openApp", "navigate", "clock", "reminders", "messages"].filter(m => typeof window.jassiNative?.[m] === "function").join(",");
+export const hereHeaders = () => ({ "x-here-page": pageId, ...(hereId() ? { "x-here-device": hereId() } : {}), ...(can() ? { "x-here-can": can() } : {}) });
 export const eventsUrl = () => `/api/events?page=${pageId}${hereId() ? "&device=" + encodeURIComponent(hereId()) : ""}`;

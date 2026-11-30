@@ -8,6 +8,8 @@ import { rt, hhmm } from "./runtime.js";
 import { deviceOp, deviceSay, isOnline, herePlatform, targetFor } from "./device.js";
 import { phoneApp, readScreen, sendMessage, screenStep, whatsappCall } from "./phone.js";
 import { lookupNumber } from "./contacts.js";
+import { shell, shellSay } from "./shell.js";
+import { matchReplies, watching } from "./replies.js";
 
 const friendly = msg => Object.assign(new Error(msg), { friendly: true });
 const need = (cond, msg) => { if (!cond) throw friendly(msg); };
@@ -18,7 +20,7 @@ const str = d => ({ type: "string", description: d });
 // Jobs that work a screen go one after another (two jobs must never tap the same screen at once).
 // Everything else runs side by side.
 const DIAL_BUTTON = /^(call|dial|voice call|start call|call button|call( with| using)? sim ?1)$/i;
-const SCREEN_JOBS = new Set(["send_message", "send_sms", "call_person", "play", "add_to_cart", "open_app", "web_search", "screen_open", "screen_read", "screen_act", "screen_look", "notification_reply"]);
+const SCREEN_JOBS = new Set(["send_message", "send_sms", "call_person", "play", "add_to_cart", "open_app", "web_search", "directions", "screen_open", "screen_read", "screen_act", "screen_look", "notification_reply"]);
 const NOT_INSIDE = new Set(["together", "protocol_run", "protocol_save", "protocol_delete", "run_script", "use_connection"]);
 
 async function device(op, args, where = "", ms = 20000, on = "") {
@@ -32,10 +34,10 @@ async function device(op, args, where = "", ms = 20000, on = "") {
 // ---------------------------------------------------------------- protocols (routines)
 // Built in, like Jarvis's: the user can make their own with protocol_save, or replace one of these.
 const BUILT_IN = {
-  "good morning": { say: "Good morning.", steps: [{ tool: "list_events", args: {} }, { tool: "read_email", args: {} }, { tool: "business_brief", args: {} }] },
+  "good morning": { say: "Good morning.", steps: [{ tool: "list_events", args: { days: 1 } }, { tool: "check_replies", args: {} }, { tool: "read_email", args: {} }, { tool: "business_brief", args: {} }] },
   focus: { say: "Focus mode on.", steps: [{ tool: "device", args: { action: "dnd_on" } }, { tool: "media", args: { action: "pause" } }] },
   "focus off": { say: "Focus mode off.", steps: [{ tool: "device", args: { action: "dnd_off" } }] },
-  "good night": { say: "Good night.", steps: [{ tool: "media", args: { action: "pause" } }, { tool: "device", args: { action: "dnd_on" } }, { tool: "list_events", args: {} }] },
+  "good night": { say: "Good night.", steps: [{ tool: "media", args: { action: "pause" } }, { tool: "device", args: { action: "dnd_on" } }, { tool: "list_events", args: { days: 2 } }] },
   lockdown: { say: "Lockdown. Your phone and computer are locked and I've stopped everything.", steps: [{ tool: "device", args: { action: "lock", on: "phone" } }, { tool: "device", args: { action: "lock", on: "computer" } }] },
 };
 const protos = () => (rt.state.protocols ||= {});
@@ -197,6 +199,7 @@ export function jarvisTools({ call, byName, chatName }) {
         const out = await sendMessage({ via: "sms", to: name, text: a.text, app, phoneNo: number }).catch(e => ({ say: e.message, sent: false }));
         return { ...out, ok: out.sent !== false, app: undefined };
       },
+      track: (a, r) => (r.sent ? { via: "sms", to: r.to || a.name, text: a.text, confirmed: r.sent === true } : null),
     },
 
     // ---------------------------------------------------------------- the phone and the computer themselves
@@ -226,10 +229,13 @@ export function jarvisTools({ call, byName, chatName }) {
       inputSchema: S({ from: str("only from this person or app (optional)") }),
       title: () => "Check your messages",
       async run(a) {
-        const r = await device("notifications", {}, "phone");
+        const own = await shell("messages", { watch: watching() });   // this phone's own app: no screen control needed
+        if (own && !own.ok) need(false, shellSay(own.error));
+        const r = own ? { data: { items: own.items } } : await device("notifications", {}, "phone");
         let list = (Array.isArray(r.data?.items) ? r.data.items : []).slice(0, 30).map(x => ({ key: cut(x.key, 200), app: cut(x.app, 40), from: cut(x.from, 60), text: cut(x.text, 300), at: Number(x.at) || 0, canReply: !!x.canReply }));
         if (a.from) { const f = String(a.from).toLowerCase(); list = list.filter(x => x.from.toLowerCase().includes(f) || x.app.toLowerCase().includes(f)); }
         rt.notifs = list;
+        matchReplies(Array.isArray(r.data?.items) ? r.data.items : []);
         if (!list.length) return { say: a.from ? `Nothing new from ${a.from}.` : "No new messages.", items: [] };
         const top = list.slice(0, 5).map(x => `${x.from} on ${x.app}: ${x.text}`).join(". ");
         return { say: `${list.length} new: ${top}.`, items: list };
@@ -248,9 +254,12 @@ export function jarvisTools({ call, byName, chatName }) {
       },
       async run(a) {
         const n = rt.notifs.find(x => x.key === a.key);
-        await device("notification_reply", { key: a.key, text: a.text }, "phone");
-        return { say: `Replied to ${n.from} on ${n.app}.`, to: n.from };
+        const own = await shell("messages", { reply: { key: a.key, text: a.text } });
+        if (own) need(own.ok, own.error === "stale" ? "That notification is gone, so I didn't reply." : shellSay(own.error));
+        else await device("notification_reply", { key: a.key, text: a.text }, "phone");
+        return { say: `Replied to ${n.from} on ${n.app}.`, to: n.from, sent: true, app: n.app };
       },
+      track: (a, r) => ({ via: /insta/i.test(r.app) ? "instagram" : /whats/i.test(r.app) ? "whatsapp" : "sms", to: r.to, text: a.text }),
     },
 
     // ---------------------------------------------------------------- eyes

@@ -67,7 +67,17 @@
         <ul id="apps" class="apps"></ul>
       </div>
       <div class="tab-body" id="tab-schedule" role="tabpanel" aria-labelledby="tab-btn-schedule" hidden>
+        <button type="button" class="mini sch-new" id="sch-new" aria-expanded="false" aria-controls="sch-add">＋ Add</button>
+        <form id="sch-add" class="sch-add" autocomplete="off" hidden>
+          <select name="kind" aria-label="What to add"><option value="reminder">Reminder</option><option value="event">Event</option><option value="alarm">Alarm</option></select>
+          <input name="title" type="text" placeholder="Remind me to…" aria-label="Name" maxlength="200">
+          <input name="when" type="datetime-local" aria-label="When">
+          <button class="mini" type="submit">Add</button>
+        </form>
+        <p id="sch-note" class="tab-note"></p>
         <ul id="upcoming" class="upcoming"><li class="empty">Nothing yet</li></ul>
+        <h4 id="sent-head" class="sent-head" hidden>Sent · replies</h4>
+        <ul id="sent" class="upcoming sent"></ul>
       </div>
       <div class="tab-body" id="tab-diary" role="tabpanel" aria-labelledby="tab-btn-diary" hidden>
         <div class="tab-note" id="diary-path"></div>
@@ -160,6 +170,7 @@
     <div class="ok-head"><span class="ok-tag" id="ok-tag">Needs your OK</span><span class="ok-timer" id="ok-timer">60</span></div>
     <h3 id="ok-title"></h3>
     <p id="ok-detail"></p>
+    <div id="ok-edit" class="ok-edit" hidden></div>
     <p class="ok-why" id="ok-why"></p>
     <div class="ok-actions" id="ok-confirm">
       <button class="btn no" id="ok-no">No</button>
