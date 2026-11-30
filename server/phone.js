@@ -6,14 +6,16 @@
 // checks the screen itself before each tap: the right app is in front, the box holds exactly the approved text,
 // the button says exactly what the flow expects, and nothing it taps can spend money. Locked apps never take part.
 import { rt } from "./runtime.js";
-import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, scans } from "./device.js";
+import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, routeScans, hereDevice, herePlatform } from "./device.js";
 import { lockedReason } from "./catalog.js";
 import { screenRisk, looksLikeInjection } from "./guard.js";
 
 const friendly = msg => Object.assign(new Error(msg), { friendly: true });
 const need = (cond, msg) => { if (!cond) throw friendly(msg); };
-const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
-const norm = s => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+// Apps hide direction and zero-width marks in their labels (WhatsApp on a Mac says "\u200eSend"): they never count.
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const cut = (s, n) => String(s ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim().slice(0, n);
+const norm = s => String(s ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim().toLowerCase();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // Android package names of the apps these flows know, best first.
@@ -56,9 +58,9 @@ export function phoneApp(key) {
   }
   const name = DESKTOP_APPS[key];
   if (!name) return null;
-  for (const sc of Object.values(scans()).sort((a, b) => (b.at || 0) - (a.at || 0))) {
+  for (const sc of routeScans().sort((a, b) => (b.at || 0) - (a.at || 0))) {
     if (sc.platform !== "macos" && sc.platform !== "windows") continue;
-    const a = (sc.apps || []).find(x => name.test(x.name || "")), target = targetFor(sc.key);
+    const a = (sc.apps || []).find(x => name.test(cut(x.name, 60))), target = targetFor(sc.key);
     if (a && usable(a) && isOnline(target.platform || "", target.device || "")) return { id: a.id, name: a.name, target, desktop: true };
   }
   return null;
@@ -95,7 +97,7 @@ export async function readScreen(target = {}) {
 // Look until `pick` finds something in `app` (the screen may still be loading). Null when it never does.
 async function lookFor(app, pick, tries = 6) {
   for (let i = 0; i < tries; i++) {
-    if (i) await sleep(700);
+    if (i) await sleep(i < 3 ? 200 : 500);   // a read takes ~0.25 s: look again soon, then back off
     const s = await readScreen(app.target);
     if (s.app.id !== app.id) continue;   // the app hasn't come to the front yet (or something covered it)
     const hit = pick(s.nodes, s);
@@ -105,6 +107,7 @@ async function lookFor(app, pick, tries = 6) {
 }
 
 // One step on the phone, after the flow checked the screen. Never a button that can spend money.
+export async function screenStep(app, args, label = "") { return step(app, args, label); }
 async function step(app, args, label = "") {
   need(screenRisk(label) !== "spend", "That button can spend money, so I stopped. Please do that step yourself.");
   await phone("screen_act", args, 20000, app.target);
@@ -132,24 +135,29 @@ export async function openLinkOnPhone(url) {
 }
 
 const label = x => x.text || x.hint || "";
-const isSend = x => !x.editable && /^send( message)?$/i.test(label(x).trim());   // not always marked tappable (Instagram): the phone then taps where a finger would
+const isSend = x => !x.editable && /^send( message| sms| mms| text)?( · (sms|mms))?$/i.test(label(x).trim());   // not always marked tappable (Instagram): the phone then taps where a finger would
 const sameText = (shown, text) => { const a = norm(shown), b = norm(text).slice(0, 200); return !!a && (a === b || (b.length >= 200 && a.startsWith(b.slice(0, 190)))); };
 
 // ---------------------------------------------------------------- send a message (and check it went)
 // The user already said yes to this exact text going to this exact person (kind "send"). The flow only taps Send
 // when the chat box holds that text, in that app.
-export async function sendMessage({ via, to, text, phoneNo, handle }) {
-  const app = phoneApp(via);
+export async function sendMessage({ via, to, text, phoneNo, handle, app: opened, ready }) {
+  const app = opened || phoneApp(via);
   need(app, `${NAME[via] || via} isn't on your phone, or the J.A.S.S.I app there is closed.`);
-  if (via === "whatsapp") {
+  // WhatsApp: the chat is found by its name in WhatsApp itself, never by a number J.A.S.S.I guessed.
+  if (via === "whatsapp" && !opened) return sendToChat({ app, to, text, ready });
+  if (opened) {
+    // Already open with the text typed in (a text message): just check and send.
+  } else if (via === "whatsapp") {
     need(phoneNo, `I don't have ${to}'s phone number.`);
     await openIn(app, `https://wa.me/${phoneNo}?text=${encodeURIComponent(text)}`);
   } else {
     need(handle, `I need ${to}'s Instagram username. Say it like "@riya.sharma".`);
     await openIn(app, `https://ig.me/m/${encodeURIComponent(handle)}`);
   }
-  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via !== "whatsapp")));
-  need(s, via === "whatsapp" ? `WhatsApp didn't open the chat with ${to}. Is that number on WhatsApp?` : `Instagram didn't open the chat with ${to}.`);
+  let s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && (sameText(x.text, text) || via === "instagram")), via === "sms" ? 5 : 9);
+  if (!s && via === "sms" && phoneNo) return sendSmsUnseen(app, to, text, phoneNo);
+  need(s, via === "whatsapp" ? `WhatsApp didn't open the chat with ${to}. Is that number on WhatsApp?` : `${app.name} didn't open the chat with ${to}.`);
   if (!sameText(s.hit.text, text)) {
     await step(app, { action: "type", n: s.hit.n, text });
     s = await lookFor(app, nodes => nodes.find(x => x.editable && sameText(x.text, text)), 3);
@@ -157,12 +165,194 @@ export async function sendMessage({ via, to, text, phoneNo, handle }) {
   }
   const box = s.hit;
   const send = s.nodes.find(isSend);
-  need(send, `I typed the message to ${to} in ${app.name}, but I can't find the Send button. Please tap Send.`);
-  await step(app, { action: "tap", n: send.n }, label(send));
+  if (send) await step(app, { action: "tap", n: send.n }, label(send));
+  else {
+    // No Send button to see (WhatsApp on a computer shows it only sometimes): Enter in the chat box sends there.
+    need(app.desktop, `I typed the message to ${to} in ${app.name}, but I can't find the Send button. Please tap Send.`);
+    if (!box.focused) await step(app, { action: "tap", n: box.n });
+    await step(app, { action: "key", key: "enter" }, "send");
+  }
   // Check it went: the box is empty again (or doesn't hold the text any more).
   const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure); return b && !sameText(b.text, text) ? b : null; }, 4);
   if (!after) return { say: `I tapped Send to ${to} in ${app.name}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };
   return { say: `Sent to ${to} on ${app.name}.`, to, text, sent: true, app: { id: app.id, name: app.name }, box: box.n };
+}
+
+// ---------------------------------------------------------------- WhatsApp: the chat with this name
+// The device does it in one step when it can (chat_send: the Mac app today): search the name in WhatsApp, open the
+// chat only when exactly one has that name (or exactly one starts with it), check the chat's own header, put the
+// approved words in the box, Return, check the box emptied. Otherwise the server does the same with screen steps.
+const CHAT_ERR = {
+  no_chat: to => `I couldn't find a chat called "${to}" in WhatsApp, so I didn't send anything.`,
+  draft: to => `Your chat with ${to} has an unsent draft in it. I left it alone and didn't send anything.`,
+};
+const many = (to, options) => `More than one chat matches "${to}": ${options.slice(0, 4).join(", ")}. Which one? I didn't send anything.`;
+
+// While the user is asked: open the chat and put the words in the box, so a yes only has to press Return.
+// Nothing is sent here. { chat } when ready, { stop: "what to say" } when the name is wrong or ambiguous, null otherwise.
+export async function readyChat({ to, text }) {
+  const app = phoneApp("whatsapp");
+  if (!rt.quiet) console.log(`[route] whatsapp from=${hereDevice() || "-"} kind=${herePlatform() || "-"} → ${app ? (app.target.device || app.target.platform) + " " + app.id : "no device with WhatsApp"} (scans: ${routeScans().map(sc => sc.key + ":" + sc.platform + ":" + (sc.apps || []).filter(a => /whats/i.test(a.name || "")).map(a => JSON.stringify(a.name) + "/" + a.tier).join(",")).join(" ")})`);
+  if (!app) return null;
+  const r = await deviceOp("chat_send", { app: "whatsapp", to, text, send: false }, 8000, app.target);
+  if (r.ok && r.data?.options?.length) return { stop: many(to, r.data.options) };
+  if (r.ok && r.data?.chat) return { chat: String(r.data.chat).slice(0, 80) };
+  if (!r.ok && CHAT_ERR[r.error]) return { stop: CHAT_ERR[r.error](to) };
+  return null;   // this device can't do it in one step (or it failed): the send works it out after the yes
+}
+// "No": take the words back out of the box (only if it still holds exactly them).
+export function unreadyChat({ to, text }) {
+  const app = phoneApp("whatsapp");
+  if (app) deviceOp("chat_clear", { app: "whatsapp", to, text }, 5000, app.target).catch(() => {});
+}
+
+async function sendToChat({ app, to, text, ready }) {
+  const name = ready?.chat || to;
+  const r = await deviceOp("chat_send", { app: "whatsapp", to: name, text, send: true }, 15000, app.target);
+  if (r.ok) {
+    const d = r.data || {};
+    need(!d.options?.length, many(to, d.options || []));
+    const chat = cut(d.chat, 80) || name;
+    if (!d.sent) return { say: `I pressed Send to ${chat} in WhatsApp, but couldn't confirm it went. Please check.`, to: chat, text, sent: "unconfirmed", app: { id: app.id, name: app.name } };
+    return { say: `Sent to ${chat} on WhatsApp.`, to: chat, text, sent: true, app: { id: app.id, name: app.name } };
+  }
+  if (CHAT_ERR[r.error]) throw friendly(CHAT_ERR[r.error](to));
+  if (r.error !== "unknown_op" && r.error !== "unsupported") throw friendly(deviceSay(r.error));
+  return searchAndSend(app, to, text);
+}
+
+// The same, one screen step at a time (Android and Windows until their apps do chat_send themselves).
+const SEARCH_WORD = /^search\b|search (or start|chats|input)|^ask meta ai or search/i;
+const COMPOSER = /^(type a message|message|type a message…|write a message)\b/i;
+async function openChat(app, to, done = "Nothing was sent.") {
+  const want = norm(to);
+  await phone("open_app", { id: app.id }, 15000, app.target);
+  rt.deviceHub.sessions.set(app.id, Date.now() + SESSION_MS);
+  // The search box, or the search button that opens it.
+  const findSearch = nodes => nodes.find(x => x.editable && !x.secure && SEARCH_WORD.test(x.hint || x.text)) || nodes.find(x => !x.editable && SEARCH_WORD.test(label(x).trim()));
+  let s = await lookFor(app, findSearch, 6);
+  // Inside a chat (the phone shows one screen at a time): back to the chat list, where the search is.
+  for (let i = 0; !s && i < 2; i++) {
+    await step(app, { action: "back" });
+    s = await lookFor(app, findSearch, 4);
+  }
+  need(s, `I couldn't find WhatsApp's search. ${done}`);
+  if (!s.hit.editable) {
+    await step(app, { action: "tap", n: s.hit.n }, label(s.hit));
+    s = await lookFor(app, nodes => nodes.find(x => x.editable && !x.secure && !COMPOSER.test(x.hint || "")), 5);
+    need(s, `I couldn't open WhatsApp's search. ${done}`);
+  }
+  const searchBox = s.hit.n;
+  await step(app, { action: "type", n: searchBox, text: to });
+  // The chats with that name: read until two looks agree.
+  const matches = nodes => {
+    const names = nodes.filter(x => !x.editable && x.n !== searchBox && label(x).trim());
+    const exact = names.filter(x => norm(label(x)) === want);
+    return exact.length ? exact : names.filter(x => norm(label(x)).startsWith(want + " "));
+  };
+  let prev = null, found = [];
+  for (let i = 0; i < 10; i++) {
+    await sleep(i ? 250 : 150);
+    const r = await readScreen(app.target);
+    if (r.app.id !== app.id) continue;
+    found = matches(r.nodes);
+    const key = found.map(x => norm(label(x))).join("|");
+    if (prev !== null && key === prev && (found.length || i >= 6)) break;
+    prev = key;
+  }
+  const uniq = [...new Set(found.map(x => cut(label(x), 80)))];
+  need(uniq.length, `I couldn't find a chat called "${to}" in WhatsApp. ${done}`);
+  need(uniq.length === 1, `More than one chat matches "${to}": ${uniq.slice(0, 4).join(", ")}. Which one? ${done}`);
+  const pick = found[0], chat = uniq[0];
+  await step(app, { action: "tap", n: pick.n }, label(pick));
+  // The chat is open: its message box is there and its name shows (the header).
+  s = await lookFor(app, nodes => nodes.some(x => !x.editable && norm(label(x)) === norm(chat)) && nodes.find(x => x.editable && !x.secure && COMPOSER.test(x.hint || "")), 8);
+  need(s, `WhatsApp didn't open the chat with ${chat}. ${done}`);
+  return { chat, s };
+}
+
+async function searchAndSend(app, to, text) {
+  let { chat, s } = await openChat(app, to);
+  need(!s.hit.text.trim() || COMPOSER.test(s.hit.text), CHAT_ERR.draft(chat));
+  await step(app, { action: "type", n: s.hit.n, text });
+  s = await lookFor(app, nodes => nodes.find(x => x.editable && sameText(x.text, text)), 4);
+  need(s, `I couldn't type the message in WhatsApp. Nothing was sent.`);
+  const send = s.nodes.find(isSend);
+  if (send) await step(app, { action: "tap", n: send.n }, label(send));
+  else {
+    need(app.desktop, `I typed the message to ${chat} in WhatsApp, but I can't find the Send button. Please tap Send.`);
+    await step(app, { action: "key", key: "enter" }, "send");
+  }
+  const after = await lookFor(app, nodes => { const b = nodes.find(x => x.editable && !x.secure && COMPOSER.test(x.hint || "")); return b && !sameText(b.text, text) ? b : null; }, 4);
+  if (!after) return { say: `I tapped Send to ${chat} in WhatsApp, but I couldn't confirm it went. Please check.`, to: chat, text, sent: "unconfirmed", app: { id: app.id, name: app.name } };
+  return { say: `Sent to ${chat} on WhatsApp.`, to: chat, text, sent: true, app: { id: app.id, name: app.name } };
+}
+
+// ---------------------------------------------------------------- WhatsApp calls
+// The user already said yes to this call to this name. The chat is found by name, exactly as for a message, and only
+// then is its own call button pressed. The Mac does it in one step (chat_call); Android and Windows by screen steps.
+// "Voice call" on a phone; "Start voice call with Aditi Sinha" on a computer.
+const CALL_BUTTON = { voice: /^(start )?(voice|audio) call( with .+)?$/i, video: /^(start )?video call( with .+)?$/i };
+const CALL_MENU = /^(call|calls|start a call)$/i;
+const CALL_ASK = /^(start (a )?(group )?(voice|audio|video) call\??|(voice |video )?call .{1,80}\?)$/i;
+const IN_CALL = /^(ringing|calling|connecting|waiting for (others|answer))(…|\.{3})?$|^(end call|leave call|hang up)$/i;
+
+export async function whatsappCall({ app, to, video = false }) {
+  const kind = video ? "video" : "voice";
+  const nothing = "I didn't call anyone.";
+  // "Calling" only when the device saw the call start. Otherwise say exactly that it didn't.
+  const out = (chat, ok, sure = false) => ok
+    ? { say: `Calling ${chat} on WhatsApp${video ? " video" : ""}.`, to: chat, called: true, app: { id: app.id, name: app.name } }
+    : sure ? { say: `WhatsApp didn't start the ${kind} call to ${chat}. Nobody was called. Try again, or tap the call button yourself.`, to: chat, called: false, app: { id: app.id, name: app.name } }
+    : { say: `I tapped the ${kind} call button for ${chat} in WhatsApp, but couldn't see the call start. Please check.`, to: chat, called: "unconfirmed", app: { id: app.id, name: app.name } };
+  const r = await deviceOp("chat_call", { app: "whatsapp", to, video }, 15000, app.target);
+  if (r.ok) {
+    need(!r.data?.options?.length, `More than one chat matches "${to}": ${(r.data?.options || []).slice(0, 4).join(", ")}. Which one? ${nothing}`);
+    return out(cut(r.data?.chat, 80) || to, !!r.data?.calling, true);   // the Mac watches for the call window itself
+  }
+  if (r.error === "no_chat") throw friendly(`I couldn't find a chat called "${to}" in WhatsApp. ${nothing}`);
+  if (r.error !== "unknown_op" && r.error !== "unsupported") throw friendly(deviceSay(r.error));
+
+  let { chat, s } = await openChat(app, to, nothing);
+  const find = re => nodes => nodes.find(x => !x.editable && re.test(label(x).trim()));
+  let button = find(CALL_BUTTON[kind])(s.nodes);
+  if (!button) {
+    // Newer WhatsApp has one call button that offers voice or video.
+    const menu = find(CALL_MENU)(s.nodes);
+    if (menu) await step(app, { action: "tap", n: menu.n }, label(menu));
+    const next = await lookFor(app, find(CALL_BUTTON[kind]), menu ? 5 : 4);
+    button = next?.hit;
+  }
+  need(button, `I opened ${chat}'s chat, but I couldn't find the ${kind} call button. ${nothing}`);
+  await step(app, { action: "tap", n: button.n }, label(button));
+  // It may ask "Start voice call?" first, then it rings.
+  let confirmed = false;
+  for (let i = 0; i < 3; i++) {
+    const after = await lookFor(app, nodes => {
+      if (find(IN_CALL)(nodes)) return { ringing: true };
+      if (confirmed) return null;
+      const yes = nodes.some(x => CALL_ASK.test(label(x).trim())) && find(/^(call|start call)$/i)(nodes);
+      return yes ? { yes } : null;
+    }, 5).catch(() => null);
+    if (!after) break;
+    if (after.hit.ringing) return out(chat, true);
+    confirmed = true;
+    await step(app, { action: "tap", n: after.hit.yes.n }, "call");
+  }
+  return out(chat, false);
+}
+
+// Some messages apps (Google Messages) don't show the typed words to screen readers. The text was put there by us,
+// from the approved words, in a chat opened for this number: tap Send only when the chat says it is with exactly that
+// number, then check the sent message shows those words.
+async function sendSmsUnseen(app, to, text, phoneNo) {
+  const digits = String(phoneNo).replace(/\D/g, "").slice(-10);
+  const s = await lookFor(app, nodes => nodes.some(x => x.text.replace(/\D/g, "").includes(digits)) && nodes.find(isSend), 4);
+  need(s, `I opened a text to ${to} but couldn't check it. Nothing was sent: please tap Send yourself.`);
+  await step(app, { action: "tap", n: s.hit.n }, label(s.hit));
+  const after = await lookFor(app, nodes => nodes.some(x => !x.editable && sameText(x.text, text)) ? nodes : null, 4);
+  if (!after) return { say: `I tapped Send to ${to}, but I couldn't confirm it went. Please check.`, to, text, sent: "unconfirmed", app };
+  return { say: `Texted ${to}.`, to, text, sent: true, app: { id: app.id, name: app.name } };
 }
 
 // ---------------------------------------------------------------- play music or a video
@@ -197,6 +387,7 @@ export async function play({ q, where }) {
 }
 
 // Tap the app's search bar, type, press Enter. Only boxes that say they search.
+export const searchInApp = (app, q) => searchOnScreen(app, q);
 async function searchOnScreen(app, q) {
   const s = await lookFor(app, nodes => nodes.find(x => !x.secure && (x.editable || x.clickable) && /search/i.test(label(x))), 4);
   need(s, `I couldn't find the search bar in ${app.name}.`);

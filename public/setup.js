@@ -1,9 +1,10 @@
 // Sign-in screen, first-time setup (onboarding) and Settings. Plain words everywhere.
+import { hereHeaders } from "./here.js";
 import { native, nativeAuth, authChallenge, onNative } from "./native.js";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
-const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then(r => r.json());
+const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...hereHeaders() }, body: JSON.stringify(body || {}) }).then(r => r.json());
 const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 let ctx = null;   // { getS, refresh, toast, runText, prefs }
@@ -112,6 +113,7 @@ export async function scanDevice() {
   return d.scan;
 }
 const connecting = new Set();   // local apps being connected right now
+let refreshed = false;           // this device's app list was looked at again since J.A.S.S.I opened
 // This device's own app list (each device keeps its own on the server).
 const myDeviceId = () => LS.get("jassi.device." + (ctx.getS()?.me?.email || "local")) || "";
 function myScan(S) {
@@ -122,6 +124,9 @@ export function deviceApps(el) {
   if (!native) { el.innerHTML = ""; return; }
   const S = ctx.getS(), scan = myScan(S), where = PLATFORM_NAME[native.platform] || "device";
   if (!scan) { el.innerHTML = `<h4 class="tiles-h">On this ${where}</h4><p class="ob-foot" id="dev-scan-msg">Looking at the apps on this ${where}…</p>`; scanDevice().then(sc => sc ? deviceApps(el) : ($("#dev-scan-msg").textContent = `I couldn't read the app list on this ${where}.`)); return; }
+  // A list saved by an older version of the app can be out of date (apps added, removed, or able to connect
+  // directly now): look again quietly once each time J.A.S.S.I opens, and redraw.
+  if (!refreshed) { refreshed = true; scanDevice().then(sc => { if (sc && el.isConnected) deviceApps(el); }).catch(() => {}); }
   const on = S.settings.screenApps || {}, builtIn = Object.fromEntries(S.apps.map(a => [a.id, a.name]));
   const rows = scan.apps.filter(a => a.tier !== "skip"), hidden = scan.apps.length - rows.length;
   const canScreen = native.platform !== "ios";
@@ -173,6 +178,7 @@ const PERMS = [
   ["mic", "🎙 Microphone", "So you can talk to me. I only listen after you tap the core.", "Allow"],
   ["speech", "🗣 Understand speech", "Turns what you say into words.", "Allow"],
   ["notifications", "🔔 Alerts", "For timers, reminders, and things that need your OK.", "Allow"],
+  ["listener", "💬 Message replies", "So I can tell you when someone answers and read your new messages. Android calls this notification access. One-time codes are never read.", "Open Settings"],
 ];
 let permWait = "";   // the permission the user just went to switch on
 function nativePerms(el, perms) {

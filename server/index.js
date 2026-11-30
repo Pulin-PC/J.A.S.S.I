@@ -7,18 +7,25 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-try { // tiny .env loader
-  for (const line of fs.readFileSync(path.join(ROOT, ".env"), "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && m[2] && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-  }
-} catch {}
+// Tiny .env loader. Settings and keys for this computer: next to the code when run from source, and in the
+// data folder when run inside the installed app (whose code folder is read-only and the same for everyone).
+for (const file of [path.join(ROOT, ".env"), ...(process.env.JASSI_DATA ? [path.join(process.env.JASSI_DATA, ".env")] : [])]) {
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      if (m && m[2] && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    }
+  } catch {}
+}
 
 const { rt, makeBus } = await import("./runtime.js");
 await import("./store.js");
+const { viewerOf } = await import("./device.js");
+rt.checkReleases = true;   // tell paired apps about new J.A.S.S.I versions (server/release.js)
 rt.runScript = (await import("./sandbox.js")).runScript;   // Code Mode (server/isolate.js)
 const { api } = await import("./api.js");
 const { tokenOk, bearer } = await import("./brain.js");
+const { DATA } = await import("./store.js");
 
 const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -31,6 +38,46 @@ const brainBus = makeBus();
 rt.brainLink = { count: () => brainBus.size, send: q => brainBus.emit("ask", q) };
 rt.origin = `http://localhost:${PORT}`;   // where connected apps send the browser back after sign-in
 
+// Real Google Calendar + Gmail, signed in on this computer only (server/localgoogle.js). Off until a Google
+// "Desktop app" client is set in .env: the tiles then say "being set up", exactly as before.
+let google = null;
+if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+  const { makeLocalGoogle } = await import("./localgoogle.js");
+  google = makeLocalGoogle({ clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET, file: path.join(DATA, "google.json"),
+    redirect: process.env.GOOGLE_REDIRECT || `http://127.0.0.1:${PORT}/auth/google/callback`, home: rt.origin + "/" });
+  rt.google = google.api;
+}
+
+// Your J.A.S.S.I account and the relay: signing in here is what lets your phone reach this computer from anywhere
+// (server/account.js, server/relay.js). J.A.S.S.I on this computer works the same without it.
+const { makeAccount } = await import("./account.js");
+const { makeRelay, eventsPoll } = await import("./relay.js");
+const computer = (() => {   // this computer as one of your devices: an id made once and kept
+  const file = path.join(DATA, "computer.json");
+  try { const c = JSON.parse(fs.readFileSync(file, "utf8")); if (/^dev_[A-Za-z0-9_-]{4,40}$/.test(c.id)) return c; } catch {}
+  const c = { id: "dev_" + crypto.randomBytes(9).toString("base64url") };
+  fs.writeFileSync(file, JSON.stringify(c), { mode: 0o600 });
+  return c;
+})();
+let relay = null;
+const account = makeAccount({ file: path.join(DATA, "account.json"), redirect: `http://localhost:${PORT}/auth/account/callback`, home: rt.origin + "/",
+  onChange: () => { account.signedIn ? relay?.start() : relay?.stop(); rt.bus.emit("brain", {}); } });
+relay = makeRelay({ account, api, log: m => console.log("  [relay]", m),
+  me: { id: computer.id, platform: process.platform === "win32" ? "windows" : "macos", name: (process.env.JASSI_COMPUTER_NAME || (await import("node:os")).hostname()).replace(/\.local$/, "").slice(0, 60) } });
+const accountInfo = () => ({ signedIn: account.signedIn, user: account.user, relay: { on: relay.on, live: relay.live }, computer: computer.id });
+
+// Ears for devices whose own engine can't listen (the Windows app): ElevenLabs speech-to-text (server/voice.js).
+const voice = process.env.ELEVENLABS_API_KEY ? (await import("./voice.js")).makeVoice({ key: process.env.ELEVENLABS_API_KEY }) : null;
+const readBytes = (req, max) => new Promise(r => { const parts = []; let n = 0; req.on("data", c => { n += c.length; if (n > max) { req.destroy(); return r(null); } parts.push(c); }); req.on("end", () => r(Buffer.concat(parts))); req.on("error", () => r(null)); });
+
+// The same page rules the hosted site sent: only our own scripts, no framing, no sniffing.
+const SECURITY_HEADERS = {
+  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
+
 // Only this dashboard and local apps may use the API: a web page you visit must not drive J.A.S.S.I on your computer.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 function trusted(req, url) {
@@ -41,25 +88,54 @@ function trusted(req, url) {
 
 const readBody = req => new Promise(r => { let b = ""; req.on("data", c => { b += c; if (b.length > 1e6) req.destroy(); }); req.on("end", () => r(b)); });
 
-function stream(req, res, bus, hello) {
+function stream(req, res, bus, hello, viewer = {}) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   res.write(`event: hello\ndata: ${JSON.stringify(hello)}\n\n`);
-  const off = bus.add({ send: m => res.write(m) });
+  const off = bus.add({ send: m => res.write(m), ...viewer });
   const ping = setInterval(() => res.write(": ping\n\n"), 15000);
   return new Promise(done => res.on("close", () => { off(); clearInterval(ping); done(); }));
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  const send = r => { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); res.end(r.body); };
+  const json = (status, obj) => send({ status, type: "application/json", body: JSON.stringify(obj) });
   try {
+    // Google sign-in for Calendar and Gmail: the browser leaves for Google and comes back to this computer.
+    if (google && req.method === "GET" && LOOPBACK.has(url.hostname)) {
+      if (url.pathname === "/auth/google/start") return send(await google.start(url.searchParams));
+      if (url.pathname === "/auth/google/callback") return send(await google.callback(url.searchParams));
+    }
     if ((url.pathname.startsWith("/api/") || url.pathname === "/mcp") && !trusted(req, url)) { res.writeHead(403, { "content-type": "application/json" }); return res.end('{"error":"forbidden"}'); }
-    if (url.pathname === "/api/events") return stream(req, res, rt.bus, { at: Date.now() });
+    if (url.pathname === "/api/events") return stream(req, res, rt.bus, { at: Date.now() }, viewerOf(url.searchParams.get("device"), url.searchParams.get("page")));
     if (url.pathname === "/api/brain/listen") {
       if (!tokenOk(bearer(req.headers))) { res.writeHead(401); return res.end(); }
       rt.bus.emit("brain", { on: true });
       await stream(req, res, brainBus, { at: Date.now() });
       return rt.bus.emit("brain", { on: brainBus.size > 0 });
     }
+    // Your account: sign in through the browser on this computer, see who is signed in, sign out.
+    if (req.method === "GET" && LOOPBACK.has(url.hostname)) {
+      if (url.pathname === "/auth/account/start") return send(await account.start(url.searchParams));
+      if (url.pathname === "/auth/account/callback") return send(await account.callback(url.searchParams));
+    }
+    if (url.pathname === "/api/account") return json(200, accountInfo());
+    if (url.pathname === "/api/account/signout" && req.method === "POST") { await account.signOut(); return json(200, accountInfo()); }
+    if (url.pathname === "/api/events/poll") return send(await eventsPoll(url.searchParams));
+    if (url.pathname === "/api/transcribe" && req.method === "POST") {   // WAV in, words out
+      if (!voice) return json(501, { ok: false, error: "unsupported" });
+      const audio = await readBytes(req, 3e6);
+      if (!audio?.length) return json(413, { ok: false, error: "too_long" });
+      try { return json(200, { ok: true, text: await voice.transcribe(audio) }); }
+      catch (e) { return json(e.status || 502, { ok: false, error: e.code || "failed" }); }
+    }
+    if (url.pathname === "/api/google/disconnect" && req.method === "POST") {
+      let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
+      return json(200, google ? await google.disconnect(b.which) : { ok: true });
+    }
+    // Native apps ask for a ticket before opening the browser; on your own computer there is nobody else to tell apart.
+    if (url.pathname === "/api/auth/ticket") return json(200, { ticket: "local" });
     if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/auth/mcp/callback") {
       const r = await api(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams);
       if (r) { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); return res.end(r.body); }
@@ -76,11 +152,17 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// "localhost" can mean 127.0.0.1 or ::1. Hold both, so no other program on this computer can sit on the one
+// we left free and be shown inside the app in our place. (Some computers have no ::1: that is fine.)
+if (HOST === "127.0.0.1") http.createServer((req, res) => server.emit("request", req, res)).on("error", () => {}).listen(PORT, "::1");
+
 server.listen(PORT, HOST, () => {
   const local = `http://localhost:${PORT}`;
   console.log(`\n  J.A.S.S.I is running →  ${local}`);
   console.log(`  MCP endpoint          →  ${local}/mcp`);
   console.log(`  Diary                 →  ${rt.diaryLabel}`);
+  console.log(`  Phone link            →  ${account.signedIn ? "on · signed in as " + account.user.email : "off (sign in under Settings to reach this computer from your phone)"}`);
+  if (account.signedIn) relay.start();
   if (process.env.JASSI_BRAIN === "off") return console.log("  Brain                 →  off (JASSI_BRAIN=off)\n");
   console.log("  Brain                 →  starting Claude Code…\n");
   // Same idea as the JARVIS dashboard: one warm Claude Code process is the brain.

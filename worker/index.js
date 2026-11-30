@@ -5,10 +5,11 @@
 // Same tools, guard and MCP code as the Node version (server/*).
 import { DurableObject } from "cloudflare:workers";
 import demo from "../data/demo.json";
-import { withRt, makeBus, makeApprovals, freshState, today, hhmm, diaryHeader, diaryEntry, parseDiary } from "../server/runtime.js";
+import { withRt, makeBus, makeApprovals, freshState, today, diaryHeader, diaryEntry, parseDiary } from "../server/runtime.js";
 import { api } from "../server/api.js";
-import { makeDeviceHub, hashToken } from "../server/device.js";
-import { rawEmail } from "../server/mime.js";
+import { record, KEEP_DAYS, KEEP_ROWS } from "../server/eventlog.js";
+import { makeDeviceHub, hashToken, viewerOf } from "../server/device.js";
+import { makeGoogle } from "../server/google.js";
 import { runScript } from "../server/sandbox.js";
 import { useEngineVariant } from "../server/isolate.js";
 import { newVariant } from "quickjs-emscripten-core";
@@ -21,13 +22,13 @@ const enc = new TextEncoder();
 const SESSION = "jassi_s", OAUTH = "jassi_o", INVITE = "jassi_inv";
 const DAY = 86400e3;
 
-function sse(bus, onClose) {
+function sse(bus, onClose, viewer = {}) {
   const { readable, writable } = new TransformStream();
   const w = writable.getWriter();
   let off = () => {}, ping = 0, closed = false;
   const close = () => { if (closed) return; closed = true; off(); clearInterval(ping); onClose?.(); };
   const send = m => { w.write(enc.encode(m)).catch(close); };
-  off = bus.add({ send });
+  off = bus.add({ send, ...viewer });
   send(`event: hello\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
   ping = setInterval(() => send(": ping\n\n"), 10000);
   return new Response(readable, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
@@ -68,18 +69,44 @@ export class JassiHub extends DurableObject {
         diaryDays.set(day, text);
         ctx.storage.put("diary:" + day, text);
         bus.emit("diary", item);
+        record([{ kind: "action", ...entry }]);
         return item;
       },
+      // The event log (server/eventlog.js), in this person's own SQLite. Old rows are trimmed as new ones come in.
+      logAdd: list => {
+        const sql = this.sql();
+        for (const e of list) sql.exec("INSERT INTO log (ts, kind, turn, data) VALUES (?, ?, ?, ?)", e.ts, e.kind, e.turn, JSON.stringify(e.data));
+        if ((this.logWrites = (this.logWrites || 0) + list.length) >= 200) {
+          this.logWrites = 0;
+          sql.exec("DELETE FROM log WHERE ts < ?", Date.now() - KEEP_DAYS * DAY);
+          sql.exec("DELETE FROM log WHERE id <= (SELECT id FROM log ORDER BY id DESC LIMIT 1 OFFSET ?)", KEEP_ROWS);
+        }
+      },
+      logRead: ({ limit = 200 } = {}) => this.sql().exec("SELECT ts, kind, turn, data FROM log ORDER BY id DESC LIMIT ?", limit).toArray()
+        .map(r => ({ ts: r.ts, kind: r.kind, turn: r.turn, data: JSON.parse(r.data || "{}") })),
+      logClear: () => { this.sql().exec("DELETE FROM log"); },
       readDiary: (days = 7) => [...diaryDays.keys()].sort().slice(-days).map(d => ({ file: d + ".md", text: diaryDays.get(d) })),
       diaryToday: () => parseDiary(diaryDays.get(today())),
       diaryLabel: "kept in your private Cloudflare space · download: /api/diary.md",
       brainToken: env.BRAIN_TOKEN || "",
       brainOnline: async () => (await (await dir().fetch("https://dir/brain/status")).json()).on,
       brainAsk: async q => (await dir().fetch("https://dir/brain/ask", { method: "POST", body: JSON.stringify({ ...q, uid: this.me?.sub, role: this.me?.role, name: (this.me?.name || "").split(" ")[0] }) })).json(),
+      checkReleases: true,  // tell paired apps about new J.A.S.S.I versions (server/release.js)
       runScript,            // Code Mode: AI scripts run in J.A.S.S.I's own isolate (server/isolate.js)
       google: env.GOOGLE_CLIENT_ID ? this.googleApi() : null,
       me: { name: "You", role: "member" },
     };
+  }
+
+  // The log table, made the first time it is needed.
+  sql() {
+    const sql = this.ctx.storage.sql;
+    if (!this.logReady) {
+      sql.exec("CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL, turn TEXT, data TEXT)");
+      sql.exec("CREATE INDEX IF NOT EXISTS log_ts ON log (ts)");
+      this.logReady = true;
+    }
+    return sql;
   }
 
   // ---------------------------------------------------------------- real Google Calendar + Gmail
@@ -88,47 +115,15 @@ export class JassiHub extends DurableObject {
     const has = k => !!hub.google?.refresh_token && (hub.google.scopes || []).some(s => s === SCOPES[k][0]);
     async function token() {
       const g = hub.google;
+      if (!g) throw new Error("not connected");
       if (g.access_token && g.expires_at > Date.now() + 60e3) return g.access_token;
       const t = await googleToken({ client_id: hub.env.GOOGLE_CLIENT_ID, client_secret: hub.env.GOOGLE_CLIENT_SECRET, grant_type: "refresh_token", refresh_token: g.refresh_token });
       g.access_token = t.access_token; g.expires_at = Date.now() + (t.expires_in || 3600) * 1000;
       hub.ctx.storage.put("google", g);
       return g.access_token;
     }
-    async function call(url, opts = {}) {
-      const res = await fetch(url, { ...opts, headers: { authorization: "Bearer " + await token(), "content-type": "application/json", ...(opts.headers || {}) } });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error("Google said: " + (data.error?.message || res.status));
-      return data;
-    }
-    const unescape = s => String(s || "").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
-    const gmail = (path, mail) => call("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { method: "POST", body: JSON.stringify(path === "drafts" ? { message: { raw: rawEmail(mail) } } : { raw: rawEmail(mail) }) });
-    return {
-      has,
-      canWrite: () => has("gmail") && (hub.google.scopes || []).includes(SCOPES.gmail[1]),
-      draftEmail: mail => gmail("drafts", mail),            // sits in your Drafts until you send it
-      sendEmail: mail => gmail("messages/send", mail),      // only ever called after your yes (guard kind "send")
-      get email() { return hub.google?.email || ""; },
-      async addEvent(title, when) {
-        const iso = t => new Date(t).toISOString();
-        return call("https://www.googleapis.com/calendar/v3/calendars/primary/events", { method: "POST",
-          body: JSON.stringify({ summary: title, start: { dateTime: iso(when), timeZone: "Asia/Kolkata" }, end: { dateTime: iso(when + 30 * 60e3), timeZone: "Asia/Kolkata" } }) });
-      },
-      async listEvents() {
-        const q = new URLSearchParams({ timeMin: new Date().toISOString(), singleEvents: "true", orderBy: "startTime", maxResults: "5" });
-        const d = await call("https://www.googleapis.com/calendar/v3/calendars/primary/events?" + q);
-        return (d.items || []).map(e => { const when = Date.parse(e.start?.dateTime || e.start?.date); return { title: e.summary || "(no title)", when, when_text: hhmm(when), link: e.htmlLink }; });
-      },
-      async latestEmails() {
-        const d = await call("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5&q=in%3Ainbox");
-        const out = [];
-        for (const m of d.messages || []) {
-          const x = await call(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
-          const h = n => (x.payload?.headers || []).find(y => y.name === n)?.value || "";
-          out.push({ from: h("From").replace(/\s*<.*>$/, "").replace(/"/g, ""), subject: h("Subject"), body: unescape(x.snippet) });
-        }
-        return out;
-      },
-    };
+    return makeGoogle({ token, has, email: () => hub.google?.email || "",
+      canWrite: () => has("gmail") && (hub.google.scopes || []).includes(SCOPES.gmail[1]) });
   }
 
   async fetch(request) {
@@ -165,7 +160,7 @@ export class JassiHub extends DurableObject {
       this.r.save();
       return json({ ok: true });
     }
-    if (url.pathname === "/api/events") return sse(this.r.bus);
+    if (url.pathname === "/api/events") return sse(this.r.bus, null, viewerOf(url.searchParams.get("device"), url.searchParams.get("page")));
     const headers = Object.fromEntries(request.headers);
     const r = await api(request.method, url.pathname, request.method === "POST" ? await request.text() : "", headers, url.searchParams);
     if (!r) return json({ error: "not found" }, 404);
@@ -186,6 +181,8 @@ export class JassiDirectory extends DurableObject {
     this.polling = 0;
     this.lastPoll = 0;
     this.waiting = new Map();
+    this.pollSeq = Date.now();   // grows across restarts too, so the brain's ack never matches a newer object's polls
+    this.handed = new Map();     // question id -> { seq, q }: given to a poll, not yet confirmed read by the brain
   }
   get brainOn() { return this.polling > 0 || Date.now() - this.lastPoll < 45000; }
   async fetch(request) {
@@ -267,6 +264,19 @@ export class JassiDirectory extends DurableObject {
       // ---- the Claude Code brain (one bridge on the owner's Mac serves everyone, one Claude process per person)
       case "/brain/status": return json({ on: this.brainOn });
       case "/brain/poll": {   // the brain's long-ish poll: returns at once if a question is waiting, else after 20 s with nothing
+        // ?ack=<seq> is the last reply the brain read. Questions handed to a later reply never reached it (that request
+        // timed out on the Mac), so they go back in the queue, still in order, if they're still waiting for an answer.
+        const ack = Number(url.searchParams.get("ack"));
+        const lost = [];
+        for (const [id, h] of this.handed) {
+          if (Number.isFinite(ack) && h.seq <= ack) { this.handed.delete(id); continue; }
+          this.handed.delete(id);
+          if (this.waiting.has(id) && !this.queue.some(q => q.id === id)) lost.push(h.q);
+        }
+        if (lost.length) this.queue.unshift(...lost);
+        // Only the newest poll may take questions: an older one (whose Mac side already gave up) ends now, empty.
+        const seq = ++this.pollSeq;
+        this.wake?.();
         this.polling++; this.lastPoll = Date.now();
         try {
           if (!this.queue.length) await new Promise(resolve => {
@@ -275,13 +285,17 @@ export class JassiDirectory extends DurableObject {
             function finish() { clearTimeout(t); resolve(); }
           });
         } finally { this.polling--; this.lastPoll = Date.now(); }
-        return json({ asks: this.queue.splice(0) });
+        if (seq !== this.pollSeq) return json({ asks: [], seq });
+        this.wake = null;
+        const asks = this.queue.splice(0);
+        for (const q of asks) this.handed.set(q.id, { seq, q });
+        return json({ asks, seq });
       }
       case "/brain/ask": {
         for (let i = 0; i < 120 && !this.brainOn; i++) await new Promise(r => setTimeout(r, 250));   // up to 30 s: the brain's next poll lands within seconds of any redeploy
         if (!this.brainOn) return json({ say: "My thinking brain is offline right now. Direct commands still work." });
         const say = await new Promise(resolve => {
-          const t = setTimeout(() => { this.waiting.delete(body.id); this.queue = this.queue.filter(q => q.id !== body.id); resolve("That took too long, so I stopped."); }, 180000);
+          const t = setTimeout(() => { this.waiting.delete(body.id); this.handed.delete(body.id); this.queue = this.queue.filter(q => q.id !== body.id); resolve("That took too long, so I stopped."); }, 180000);
           this.waiting.set(body.id, s => { clearTimeout(t); resolve(s); });
           this.queue.push({ id: body.id, uid: body.uid, role: body.role, name: body.name, text: body.text, now: body.now });
           this.wake?.();
@@ -290,6 +304,7 @@ export class JassiDirectory extends DurableObject {
       }
       case "/brain/answer": {
         const f = this.waiting.get(body.id);
+        this.handed.delete(body.id);
         if (f) { this.waiting.delete(body.id); f(String(body.say || "")); }
         return json({ ok: !!f });
       }
@@ -435,7 +450,7 @@ async function route(req, env) {
     }
     if (p === "/api/brain/poll" || p === "/api/brain/answer") {
       if (!brainOk) return json({ ok: false }, 401);
-      return dirOf(env).fetch(new Request("https://dir/brain/" + (p.endsWith("poll") ? "poll" : "answer"), { method: req.method, body: req.method === "POST" ? await req.text() : undefined }));
+      return dirOf(env).fetch(new Request("https://dir/brain/" + (p.endsWith("poll") ? "poll" + url.search : "answer"), { method: req.method, body: req.method === "POST" ? await req.text() : undefined }));
     }
 
     // ---------------------------------------------------------- MCP: the brain (per person) or your own AI app (personal key)

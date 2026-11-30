@@ -97,10 +97,10 @@ export function createEar({ native, onNative, SR, lang = "en-IN", engine: given,
     if (req) onText(req, true); else ear.follow();
   }
   // Listen for a request starting at transcript position `at`, for up to 5 s.
-  function openFollow(at) {
+  function openFollow(at, ms = followMs) {
     clearTimeout(follow);
     base = at; set("follow");
-    follow = setTimeout(() => { if (mode === "follow") { base = last.length; set("wake"); onSleep?.(); } }, followMs);
+    follow = setTimeout(() => { if (mode === "follow") { base = last.length; set("wake"); onSleep?.(); } }, ms);
   }
   function pause() { clear(); if (running) { engine.stop(); running = false; } if (mode !== "off") set("paused"); }
 
@@ -110,12 +110,12 @@ export function createEar({ native, onNative, SR, lang = "en-IN", engine: given,
     start() { if (!engine) return false; if (mode === "off") { set("wake"); run(); } return true; },
     stop() { clear(); if (running) { engine.stop(); running = false; } set("off"); },
     pause,
-    // After J.A.S.S.I answers: 5 s to say something else, no "Jassi" needed.
-    follow() {
+    // After J.A.S.S.I answers: 5 s to say something else, no "Jassi" needed (longer while a question waits on you).
+    follow(ms) {
       if (mode === "off") return;
       clear();
       if (running) { engine.stop(); running = false; }
-      set("follow"); run(); openFollow(0);
+      set("follow"); run(); openFollow(0, ms > followMs ? ms : followMs);
     },
     // The mic button or a tap on the bubble: listen right now, no wake word.
     now() { if (mode === "off") return false; onWake?.(); ear.follow(); return true; },

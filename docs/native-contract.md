@@ -36,6 +36,11 @@ Fields: `platform` (`"android" | "ios" | "macos" | "windows"`), `version` (shell
 | `speak({ text, lang })` / `speakStop()` | `{ ok }` | Native text-to-speech. |
 | `notify({ title, body })` | `{ ok }` | System notification. |
 | `stop()` | `{ ok }` | Abort any running screen action now. |
+| `openApp({ name, id?, packages?, url?, search? })` | `{ ok, how, id, name }` | Optional (Android). Open an installed app without screen control; `search` opens `url` inside it. `how`: `app`, `link` (the app took the link) or `home`. `not_installed` when it isn't there. |
+| `navigate({ to, mode })` | `{ ok, how, location, permission? }` | Optional (Android). Start Google Maps turn-by-turn navigation (`how: "maps"`), or directions in the browser (`"web"`). |
+| `clock({ action, … })` | `{ ok, verified? }` | Optional (Android). The phone's own Clock app: `set` (hour, minute, days, label), `dismiss`, `snooze`, `show`, `timer`. `verified` only when Android's next-alarm time shows the change. |
+| `reminders({ set?, remove? })` | `{ ok, scheduled, exact, notifications }` | Optional (Android). Scheduled notifications that fire with the app closed and after a restart. |
+| `messages({ watch?, reply?, quiet? })` | `{ ok, items }` | Optional (Android). New message notifications; replies from `watch`ed chats are kept for 3 days. Needs notification access. |
 
 Events, shell → web: `window.dispatchEvent(new CustomEvent("jassi-native", { detail }))`.
 
@@ -48,6 +53,7 @@ Events, shell → web: `window.dispatchEvent(new CustomEvent("jassi-native", { d
 | `auth` | `url` | A `jassi://auth…` link opened the app. Queue it until the page has loaded. |
 | `ask` | `text` | Words handed in from outside the app (Siri / Shortcuts, a share sheet, a global hotkey). Queue it until the page has loaded. |
 | `stopped` | `by: "user"` | The user pressed Stop, or took over the mouse/keyboard/screen. |
+| `message` | `app`, `from`, `text`, `at` | A new message from a chat J.A.S.S.I is waiting to hear back from (`messages` `watch`). |
 
 ## 3. Sign-in
 
@@ -73,6 +79,8 @@ This runs in native code, not in WebView JavaScript, so it keeps working while a
 | `screen_act` | `{ action: "tap" | "type" | "scroll" | "back" | "home" | "key", n?, text?, dir?, key? }` | `{ done: true }` |
 | `open_app` | `{ id }` | `{ done: true }` |
 | `list_apps` | `{}` | same as `listApps()` |
+| `contacts` | `{ name }` | `{ matches: [{ name, numbers: [{ number, label, primary? }] }] }`. Only people whose name matches, at most 12. Android and Mac; asks for contacts permission the first time (`contacts_permission` until given); Windows answers `unsupported`. No screen involved, so no banner. Never stored or logged. |
+| `chat_call` | `{ app: "whatsapp", to, video }` | `{ chat, calling, options }`. Mac: opens the chat with exactly that name and presses its own call button. Other shells answer `unknown_op` / `unsupported` and the server does it with screen steps. |
 
 Safety the shell enforces in native code, whatever the server asks:
 

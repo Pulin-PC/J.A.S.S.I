@@ -15,9 +15,10 @@ function fresh() {
   Object.assign(rt, { demo, state: freshState(), bus, approvals: makeApprovals(bus), deviceHub: makeDeviceHub(), save() {}, diary() {}, spentToday: () => 0, addSpent() {}, registerDevice: null, unregisterDevice: null });
 }
 // Answer every "needs your OK" the same way, and remember what was asked.
-function autoAnswer(yes) {
+// A pretend person looking at one device (or page): sees and answers only what was asked there.
+function autoAnswer(yes, viewer = {}) {
   const asked = [];
-  rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
+  rt.bus.add({ ...viewer, send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
   return asked;
 }
 // A pretend native app: polls for work and answers from a script.
@@ -178,7 +179,8 @@ test("email: drafts never send, sends ask first, addresses can't smuggle headers
   const d0 = await call("draft_email", { to: "Rahul", text: "The deck is ready" }, { origin: "you" });
   assert.equal(d0.level, "auto"); assert.ok(d0.open.startsWith("mailto:"));
   // connected, reading only: say how to fix it
-  rt.google = { has: k => k === "gmail", canWrite: () => false, draftEmail: m => drafted.push(m), sendEmail: m => sent.push(m) };
+  rt.google = { has: k => k === "gmail", canWrite: () => false, findAddresses: async who => who === "Rahul" ? [{ name: "Rahul Verma", email: "rahul@work.in", n: 4 }] : [],
+    draftEmail: async m => { drafted.push(m); return { id: "d1" }; }, sendEmail: async m => { sent.push(m); return { id: "m1", threadId: "t1", confirmed: true, checked: true }; } };
   assert.match((await call("draft_email", { to: "Rahul", text: "Hi" }, { origin: "you" })).say, /Reconnect Gmail/);
   // connected with writing: a real draft, still no question; a send asks first
   rt.google.canWrite = () => true;
@@ -186,7 +188,8 @@ test("email: drafts never send, sends ask first, addresses can't smuggle headers
   assert.equal(d1.ok, true); assert.equal(d1.level, "auto"); assert.equal(drafted.length, 1); assert.equal(sent.length, 0);
   assert.equal(asked.length, 0);
   const s1 = await call("send_email", { to: "someone@example.com", text: "Hello" }, { origin: "brain" });
-  assert.equal(s1.level, "confirm"); assert.equal(s1.sent, true); assert.equal(sent[0].to, "someone@example.com");
+  assert.equal(s1.level, "confirm"); assert.equal(s1.sent, true); assert.deepEqual(sent[0].to, ["someone@example.com"]);
+  assert.deepEqual(drafted[0].to, ["rahul@work.in"]);   // the real address from your mail, never a made-up demo one
   assert.equal((await call("draft_email", { to: "Rahul", text: "x" }, { origin: "content" })).level, "confirm");      // started by something it read
   assert.equal((await call("send_email", { to: "Bob <b@x.com>", text: "x" }, { origin: "you" })).level, "need");       // not a plain address
   rt.google = null;
@@ -212,4 +215,39 @@ test("open_app: the installed app on the device first, then the website, otherwi
     // A website is first offered to the device, in case an installed app owns it (WhatsApp, Spotify…); this one has none.
     assert.deepEqual(ops.filter(o => o.op === "open_url").map(o => o.args.url), ["https://www.instagram.com"]);
   } finally { stop(); }
+});
+
+// ---------------------------------------------------------------- what one device asks stays on that device
+test("a question asked on the phone is shown and answered on the phone only, never on the Mac", async () => {
+  const { makeBus, makeApprovals, sees } = await import("../server/runtime.js");
+  const { withDevice, viewerOf, hereScope } = await import("../server/device.js");
+  const bus = makeBus();
+  Object.assign(rt, { bus, approvals: makeApprovals(bus) });
+  const phone = (await pairDevice({ platform: "android" })).deviceId, mac = (await pairDevice({ platform: "macos" })).deviceId;
+  const seen = { phone: [], mac: [], browser: [], forged: [] };
+  const watch = (who, viewer) => bus.add({ ...viewer, send: m => seen[who].push(m.split("\n")[0]) });
+  watch("phone", viewerOf(phone, "pg_aaaaaaaaaaaaaaaa"));
+  watch("mac", viewerOf(mac, "pg_bbbbbbbbbbbbbbbb"));
+  watch("browser", viewerOf("", "pg_cccccccccccccccc"));
+  watch("forged", viewerOf("dev_not_mine", "pg_aaaaaaaaaaaaaaaa"));   // not a device of this account: just a page
+  let id;
+  const asked = withDevice(phone, () => rt.approvals.request({ level: "confirm", title: "Call Aditi Sinha", onId: x => { id = x; } }), "", "pg_aaaaaaaaaaaaaaaa");
+  assert.deepEqual(seen.mac, []); assert.deepEqual(seen.browser, []); assert.deepEqual(seen.phone, ["event: approval"]);
+  assert.deepEqual(seen.forged, []);                                     // the page id alone doesn't open a device's cards
+  // The Mac can't see it in its snapshot and can't answer it, even with its id.
+  assert.equal(rt.approvals.list({ device: mac, page: "pg_bbbbbbbbbbbbbbbb" }).length, 0);
+  assert.equal(rt.approvals.answer(id, true, "", { device: mac, page: "pg_bbbbbbbbbbbbbbbb" }), false);
+  assert.equal(rt.approvals.answer(id, true, "", { device: "", page: "pg_aaaaaaaaaaaaaaaa" }), false);
+  assert.equal(rt.approvals.list({ device: phone, page: "" }).length, 1);
+  assert.equal(rt.approvals.answer(id, true, "", { device: phone, page: "" }), true);
+  assert.equal(await asked, true);
+  assert.deepEqual(seen.mac, []); assert.deepEqual(seen.phone, ["event: approval", "event: approval_done"]);
+  // Action cards follow the same rule; account things (the diary) go everywhere.
+  withDevice(mac, () => bus.emit("action", { phase: "start" }), "", "pg_bbbbbbbbbbbbbbbb");
+  bus.emit("diary", {});
+  assert.deepEqual(seen.phone.slice(-1), ["event: diary"]); assert.deepEqual(seen.mac, ["event: action", "event: diary"]);
+  // A plain browser page: its own page only.
+  withDevice("", () => bus.emit("timer", {}), "macos", "pg_cccccccccccccccc");
+  assert.equal(seen.browser.filter(x => x === "event: timer").length, 1); assert.equal(seen.mac.filter(x => x === "event: timer").length, 0);
+  assert.ok(sees({}, undefined)); assert.deepEqual(withDevice("x", () => hereScope(), "", "bad"), { device: "", page: "" });
 });

@@ -19,9 +19,10 @@ function fresh() {
   Object.assign(rt, { demo, state: freshState(), bus, approvals: makeApprovals(bus), deviceHub: makeDeviceHub(), mcpLive: new Map(), host: "node", origin: "http://localhost:7777",
     save() {}, diary() {}, spentToday: () => 0, addSpent() {}, brainOnline: async () => false, readDiary: () => [], diaryToday: () => [], registerMcpState: null });
 }
-function autoAnswer(yes) {
+// A pretend person looking at one device (or page): sees and answers only what was asked there.
+function autoAnswer(yes, viewer = {}) {
   const asked = [];
-  rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
+  rt.bus.add({ ...viewer, send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, yes)); } } });
   return asked;
 }
 
