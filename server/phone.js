@@ -308,7 +308,9 @@ export async function whatsappCall({ app, to, video = false }) {
   const r = await deviceOp("chat_call", { app: "whatsapp", to, video }, 15000, app.target);
   if (r.ok) {
     need(!r.data?.options?.length, `More than one chat matches "${to}": ${(r.data?.options || []).slice(0, 4).join(", ")}. Which one? ${nothing}`);
-    return out(cut(r.data?.chat, 80) || to, !!r.data?.calling, true);   // the Mac watches for the call window itself
+    // The Mac watches for the call window itself. Not seeing it is not proof that nobody was called (the button was
+    // pressed), so that case says "please check", never "nobody was called".
+    return out(cut(r.data?.chat, 80) || to, !!r.data?.calling, false);
   }
   if (r.error === "no_chat") throw friendly(`I couldn't find a chat called "${to}" in WhatsApp. ${nothing}`);
   if (r.error !== "unknown_op" && r.error !== "unsupported") throw friendly(deviceSay(r.error));
