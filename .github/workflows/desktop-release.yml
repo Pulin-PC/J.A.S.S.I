@@ -2,6 +2,11 @@
 # installed apps update from: a signed .app.tar.gz (Mac), the installer (Windows), a .sig for each, and latest.json.
 # release.sh runs it for you (or: gh workflow run desktop-release.yml -f tag=v0.2.0).
 #
+# -f branch=own-computer-desktop builds the apps that run J.A.S.S.I's own server on the computer: the workflow then
+# runs `npm ci` (the server's packages go inside the app) and puts the official Node.js (NODE_VERSION below, checksums
+# pinned) inside the app as resources/node/node (Mac, universal, signed with the release certificate) or node.exe.
+# -f dry_run=true builds and checks everything but publishes nothing: the installers become workflow artifacts.
+#
 # Updates are signed with the updater key (secrets TAURI_SIGNING_PRIVATE_KEY / _PASSWORD). Installed apps carry the
 # matching public key (tauri.conf.json) and refuse anything it didn't sign.
 #
@@ -19,6 +24,13 @@ on:
       tag:
         description: Release tag to attach the installers to
         required: true
+      branch:
+        description: Branch to build
+        default: native-desktop
+      dry_run:
+        description: Build and check only, keep the installers as workflow artifacts, publish nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,6 +42,12 @@ env:
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
   # SHA-1 of the certificate Mac releases are signed with. Any other and installed Macs lose their permissions.
   MAC_SIGNER: "d2d8abe3af0a803f08db42147f16970e19396654"
+  # Node.js shipped inside the own-computer apps: an LTS release from nodejs.org, with the SHA-256 of each download
+  # as listed in https://nodejs.org/dist/v<version>/SHASUMS256.txt (checked against that file too).
+  NODE_VERSION: "26.13.1"
+  NODE_SHA_DARWIN_ARM64: "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
+  NODE_SHA_DARWIN_X64: "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f"
+  NODE_SHA_WIN_X64: "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
 
 jobs:
   build:
@@ -53,14 +71,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: native-desktop
+          ref: ${{ inputs.branch }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       # An app's version must match the release, or installed apps would keep offering the same update.
+      # (A dry run may use a made-up tag like v0.5.0-dryrun: what follows the dash is ignored then.)
       - run: |
-          v=$(node -p "require('./tauri.conf.json').version")
-          [ "v$v" = "${{ inputs.tag }}" ] || { echo "tauri.conf.json says $v but the release is ${{ inputs.tag }}"; exit 1; }
+          v=$(node -p "require('./tauri.conf.json').version"); tag="${{ inputs.tag }}"
+          [ "${{ inputs.dry_run }}" = "true" ] && tag="${tag%%-*}"
+          [ "v$v" = "$tag" ] || { echo "tauri.conf.json says $v but the release is ${{ inputs.tag }}"; exit 1; }
+
+      # Own-computer apps (src/server.rs): the server's packages, staged into the app by build.rs.
+      - if: hashFiles('apps/desktop/src/server.rs') != ''
+        working-directory: .
+        run: npm ci
 
       # Mac: every release carries the same certificate (apps/desktop/dev/release-signing.sh made it once), so macOS
       # sees an update as the same app and keeps its permissions. Never ship an ad hoc build.
@@ -81,6 +106,38 @@ jobs:
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           echo "APPLE_SIGNING_IDENTITY=J.A.S.S.I Release Signing" >> "$GITHUB_ENV"
 
+      # Own-computer apps: Node.js inside the app, checked against the pinned checksums and nodejs.org's list.
+      # Mac: one universal program from the arm64 and x64 downloads, signed with the release certificate. Node.js's
+      # own entitlements and flags are kept: its JavaScript engine needs them to run.
+      - if: runner.os == 'macOS' && hashFiles('apps/desktop/src/server.rs') != ''
+        run: |
+          set -euo pipefail
+          dl=../../node-dl; base="https://nodejs.org/dist/v$NODE_VERSION"; mkdir -p "$dl" resources/node
+          curl -fsSL --retry 3 -o "$dl/SHASUMS256.txt" "$base/SHASUMS256.txt"
+          for arch in arm64 x64; do curl -fsSL --retry 3 -o "$dl/node-v$NODE_VERSION-darwin-$arch.tar.gz" "$base/node-v$NODE_VERSION-darwin-$arch.tar.gz"; done
+          cd "$dl"
+          printf '%s  %s\n' "$NODE_SHA_DARWIN_ARM64" "node-v$NODE_VERSION-darwin-arm64.tar.gz" "$NODE_SHA_DARWIN_X64" "node-v$NODE_VERSION-darwin-x64.tar.gz" | shasum -a 256 -c -
+          grep -E "  node-v$NODE_VERSION-darwin-(arm64|x64)\.tar\.gz$" SHASUMS256.txt | shasum -a 256 -c -
+          for arch in arm64 x64; do tar -xzf "node-v$NODE_VERSION-darwin-$arch.tar.gz"; done
+          cd - >/dev/null
+          lipo -create -output resources/node/node "$dl/node-v$NODE_VERSION-darwin-arm64/bin/node" "$dl/node-v$NODE_VERSION-darwin-x64/bin/node"
+          chmod +x resources/node/node
+          codesign --force --sign "$APPLE_SIGNING_IDENTITY" --preserve-metadata=entitlements,flags --timestamp=none resources/node/node
+          codesign --verify --strict resources/node/node
+          codesign -d -r- resources/node/node 2>&1 | grep -qiF "certificate leaf = H\"$MAC_SIGNER\"" || { echo "Node.js not signed with the release certificate"; exit 1; }
+          lipo -info resources/node/node
+          resources/node/node -e 'console.log("runs:", process.version, process.arch)'
+          arch -x86_64 resources/node/node -e 'console.log("runs:", process.version, process.arch)' || echo "(x86_64 half not run: no Rosetta on this runner)"
+      - if: runner.os == 'Windows' && hashFiles('apps/desktop/src/server.rs') != ''
+        run: |
+          set -euo pipefail
+          dl=../../node-dl; f="node-v$NODE_VERSION-win-x64.zip"; base="https://nodejs.org/dist/v$NODE_VERSION"; mkdir -p "$dl" resources/node
+          curl -fsSL --retry 3 -o "$dl/SHASUMS256.txt" "$base/SHASUMS256.txt"
+          curl -fsSL --retry 3 -o "$dl/$f" "$base/$f"
+          ( cd "$dl" && echo "$NODE_SHA_WIN_X64  $f" | sha256sum -c - && grep -E "  $f$" SHASUMS256.txt | sha256sum -c - )
+          unzip -q -j -o "$dl/$f" "node-v$NODE_VERSION-win-x64/node.exe" -d resources/node
+          resources/node/node.exe -e 'console.log("runs:", process.version, process.arch)'
+
       # Unsigned path: Windows until SignPath is configured. (Mac is signed above.)
       - if: runner.os == 'macOS' || env.SIGN_WINDOWS != 'true'
         run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
@@ -93,6 +150,18 @@ jobs:
           codesign --verify --strict --deep "$app"
           req=$(codesign -d -r- "$app" 2>&1); echo "$req"
           echo "$req" | grep -qiF "certificate leaf = H\"$MAC_SIGNER\"" || { echo "Not signed with the release certificate"; exit 1; }
+          if [ -f src/server.rs ]; then
+            node="$app/Contents/Resources/resources/node/node"
+            lipo -info "$node" | grep -q "x86_64 arm64\|arm64 x86_64" || { echo "No universal Node.js inside the app"; exit 1; }
+            codesign -d -r- "$node" 2>&1 | grep -qiF "certificate leaf = H\"$MAC_SIGNER\"" || { echo "Node.js inside the app not signed with the release certificate"; exit 1; }
+            "$node" -e 'console.log("Node.js inside the app runs:", process.version)'
+            [ -f "$app/Contents/Resources/resources/app/server/index.js" ] || { echo "The server is not inside the app"; exit 1; }
+          fi
+      - if: runner.os == 'Windows' && env.SIGN_WINDOWS != 'true' && hashFiles('apps/desktop/src/server.rs') != ''
+        run: |
+          [ -f target/release/resources/node/node.exe ] && [ -f target/release/resources/app/server/index.js ] || { echo "Node.js or the server is missing from the build"; exit 1; }
+          size=$(stat -c%s "${{ matrix.name }}"); echo "installer: $size bytes"
+          [ "$size" -gt 30000000 ] || { echo "The installer is too small to hold Node.js"; exit 1; }
 
       # Signed Windows path: sign the app exe, bundle the installer around it, then sign the installer.
       - if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
@@ -152,14 +221,26 @@ jobs:
           npx --yes @tauri-apps/cli@2 signer sign "${{ matrix.name }}"
           echo "UPDATE_FILES=${{ matrix.name }}.sig" >> "$GITHUB_ENV"
 
-      - run: gh release upload "$TAG" "${{ matrix.name }}" $UPDATE_FILES --clobber
+      - if: ${{ !inputs.dry_run }}
+        run: gh release upload "$TAG" "${{ matrix.name }}" $UPDATE_FILES --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+      # Dry run: the same files, kept with this run instead of on a release.
+      - if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dry-run-${{ runner.os }}
+          path: |
+            apps/desktop/${{ matrix.name }}
+            apps/desktop/*.sig
+            apps/desktop/*.app.tar.gz
+          if-no-files-found: error
 
   # latest.json: what installed Mac and Windows apps read to find an update (tauri.conf.json -> plugins.updater).
   manifest:
     needs: build
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     steps:
       - run: |
