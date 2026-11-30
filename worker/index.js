@@ -181,6 +181,8 @@ export class JassiDirectory extends DurableObject {
     this.polling = 0;
     this.lastPoll = 0;
     this.waiting = new Map();
+    this.pollSeq = Date.now();   // grows across restarts too, so the brain's ack never matches a newer object's polls
+    this.handed = new Map();     // question id -> { seq, q }: given to a poll, not yet confirmed read by the brain
   }
   get brainOn() { return this.polling > 0 || Date.now() - this.lastPoll < 45000; }
   async fetch(request) {
@@ -262,6 +264,19 @@ export class JassiDirectory extends DurableObject {
       // ---- the Claude Code brain (one bridge on the owner's Mac serves everyone, one Claude process per person)
       case "/brain/status": return json({ on: this.brainOn });
       case "/brain/poll": {   // the brain's long-ish poll: returns at once if a question is waiting, else after 20 s with nothing
+        // ?ack=<seq> is the last reply the brain read. Questions handed to a later reply never reached it (that request
+        // timed out on the Mac), so they go back in the queue, still in order, if they're still waiting for an answer.
+        const ack = Number(url.searchParams.get("ack"));
+        const lost = [];
+        for (const [id, h] of this.handed) {
+          if (Number.isFinite(ack) && h.seq <= ack) { this.handed.delete(id); continue; }
+          this.handed.delete(id);
+          if (this.waiting.has(id) && !this.queue.some(q => q.id === id)) lost.push(h.q);
+        }
+        if (lost.length) this.queue.unshift(...lost);
+        // Only the newest poll may take questions: an older one (whose Mac side already gave up) ends now, empty.
+        const seq = ++this.pollSeq;
+        this.wake?.();
         this.polling++; this.lastPoll = Date.now();
         try {
           if (!this.queue.length) await new Promise(resolve => {
@@ -270,13 +285,17 @@ export class JassiDirectory extends DurableObject {
             function finish() { clearTimeout(t); resolve(); }
           });
         } finally { this.polling--; this.lastPoll = Date.now(); }
-        return json({ asks: this.queue.splice(0) });
+        if (seq !== this.pollSeq) return json({ asks: [], seq });
+        this.wake = null;
+        const asks = this.queue.splice(0);
+        for (const q of asks) this.handed.set(q.id, { seq, q });
+        return json({ asks, seq });
       }
       case "/brain/ask": {
         for (let i = 0; i < 120 && !this.brainOn; i++) await new Promise(r => setTimeout(r, 250));   // up to 30 s: the brain's next poll lands within seconds of any redeploy
         if (!this.brainOn) return json({ say: "My thinking brain is offline right now. Direct commands still work." });
         const say = await new Promise(resolve => {
-          const t = setTimeout(() => { this.waiting.delete(body.id); this.queue = this.queue.filter(q => q.id !== body.id); resolve("That took too long, so I stopped."); }, 180000);
+          const t = setTimeout(() => { this.waiting.delete(body.id); this.handed.delete(body.id); this.queue = this.queue.filter(q => q.id !== body.id); resolve("That took too long, so I stopped."); }, 180000);
           this.waiting.set(body.id, s => { clearTimeout(t); resolve(s); });
           this.queue.push({ id: body.id, uid: body.uid, role: body.role, name: body.name, text: body.text, now: body.now });
           this.wake?.();
@@ -285,6 +304,7 @@ export class JassiDirectory extends DurableObject {
       }
       case "/brain/answer": {
         const f = this.waiting.get(body.id);
+        this.handed.delete(body.id);
         if (f) { this.waiting.delete(body.id); f(String(body.say || "")); }
         return json({ ok: !!f });
       }
@@ -430,7 +450,7 @@ async function route(req, env) {
     }
     if (p === "/api/brain/poll" || p === "/api/brain/answer") {
       if (!brainOk) return json({ ok: false }, 401);
-      return dirOf(env).fetch(new Request("https://dir/brain/" + (p.endsWith("poll") ? "poll" : "answer"), { method: req.method, body: req.method === "POST" ? await req.text() : undefined }));
+      return dirOf(env).fetch(new Request("https://dir/brain/" + (p.endsWith("poll") ? "poll" + url.search : "answer"), { method: req.method, body: req.method === "POST" ? await req.text() : undefined }));
     }
 
     // ---------------------------------------------------------- MCP: the brain (per person) or your own AI app (personal key)
