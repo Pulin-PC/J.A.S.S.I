@@ -639,7 +639,14 @@ function describe(name, a, amount) {
   if (name === "send_email" || name === "draft_email") return `To ${mailTo(a.to)?.to || a.to}${a.subject ? ` · ${a.subject}` : ""}\n"${a.text}"`;
   if (name === "chase_unpaid") return rt.demo.business.overdue.map(o => `${o.customer} · ${inr(o.amount)} · ${o.days} days late`).join("\n");
   if (name === "draft_message") return `To ${a.to}: "${a.text}"`;
-  if (name === "send_message") return `To ${a.via === "instagram" ? (findContact(a.to)?.name || a.to) + " on Instagram" : chatName(a.to) + " on WhatsApp"}: "${cut(a.text, 300)}"\nI'll open that chat in WhatsApp and send it the moment you say yes.`;
+  if (name === "send_message") {
+    // Says which device does it, so you always know where it happens (and nothing happens anywhere else).
+    const app = phoneApp(a.via === "instagram" ? "instagram" : "whatsapp");
+    const dev = app?.target?.device ? rt.state.devices?.[app.target.device] : null;
+    const where = app ? ` on your ${dev?.name || ({ android: "phone", macos: "Mac", windows: "PC" })[dev?.platform || app.target.platform] || "device"}` : "";
+    const how = app ? `I'll open that chat in WhatsApp${where} and send it the moment you say yes.` : "No device of yours with WhatsApp is on here, so I'll open WhatsApp with the words written and you pick the chat.";
+    return `To ${a.via === "instagram" ? (findContact(a.to)?.name || a.to) + " on Instagram" : chatName(a.to) + " on WhatsApp"}: "${cut(a.text, 300)}"\n${how}`;
+  }
   if (name === "screen_open") return "I'll bring this app to the front and work in it for you. A banner shows while I work, and you can stop me any time.";
   if (name === "screen_act") return a.action === "type" ? `I'll type: "${cut(a.text, 300)}"` : "One step on your screen. You can stop me any time from the banner.";
   if (name.includes("/")) return Object.entries(a).map(([k, v]) => `${k}: ${cut(typeof v === "string" ? v : JSON.stringify(v), 160)}`).join("\n").slice(0, 600) || "No details.";

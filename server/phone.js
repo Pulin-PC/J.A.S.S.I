@@ -6,7 +6,7 @@
 // checks the screen itself before each tap: the right app is in front, the box holds exactly the approved text,
 // the button says exactly what the flow expects, and nothing it taps can spend money. Locked apps never take part.
 import { rt } from "./runtime.js";
-import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, routeScans } from "./device.js";
+import { deviceOp, deviceSay, isOnline, SESSION_MS, findScanned, targetFor, routeScans, hereDevice, herePlatform } from "./device.js";
 import { lockedReason } from "./catalog.js";
 import { screenRisk, looksLikeInjection } from "./guard.js";
 
@@ -60,7 +60,7 @@ export function phoneApp(key) {
   if (!name) return null;
   for (const sc of routeScans().sort((a, b) => (b.at || 0) - (a.at || 0))) {
     if (sc.platform !== "macos" && sc.platform !== "windows") continue;
-    const a = (sc.apps || []).find(x => name.test(x.name || "")), target = targetFor(sc.key);
+    const a = (sc.apps || []).find(x => name.test(cut(x.name, 60))), target = targetFor(sc.key);
     if (a && usable(a) && isOnline(target.platform || "", target.device || "")) return { id: a.id, name: a.name, target, desktop: true };
   }
   return null;
@@ -192,6 +192,7 @@ const many = (to, options) => `More than one chat matches "${to}": ${options.sli
 // Nothing is sent here. { chat } when ready, { stop: "what to say" } when the name is wrong or ambiguous, null otherwise.
 export async function readyChat({ to, text }) {
   const app = phoneApp("whatsapp");
+  if (!rt.quiet) console.log(`[route] whatsapp from=${hereDevice() || "-"} kind=${herePlatform() || "-"} → ${app ? (app.target.device || app.target.platform) + " " + app.id : "no device with WhatsApp"} (scans: ${routeScans().map(sc => sc.key + ":" + sc.platform + ":" + (sc.apps || []).filter(a => /whats/i.test(a.name || "")).map(a => JSON.stringify(a.name) + "/" + a.tier).join(",")).join(" ")})`);
   if (!app) return null;
   const r = await deviceOp("chat_send", { app: "whatsapp", to, text, send: false }, 8000, app.target);
   if (r.ok && r.data?.options?.length) return { stop: many(to, r.data.options) };

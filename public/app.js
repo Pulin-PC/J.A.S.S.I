@@ -57,6 +57,7 @@ function speak(text) {
   if (!talkBack || !text) return void talkDone();
   const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi");
   const said = s => {
+    lastSaid = { text: clean, at: performance.now() };
     spoke("replaced");
     saying = { text: clean, t0: performance.now(), char: null, voice: s };
     trace("said", { text: clean, voice: s, after_heard_ms: cur?.tEnd ? Math.round(performance.now() - cur.tEnd) : null });
@@ -228,14 +229,18 @@ const wantsText = text => !!askText && Date.now() - askText.at < 20000 && !pendi
 const COMMAND = /^(?:(?:hey |ok |okay )?jassi[\s,]+)?(?:send|message|whatsapp|open|launch|play)\b/i;
 const isCommand = text => COMMAND.test(text.trim()) && parser.parse(text).some(s => s.kind !== "unknown");
 // While a "Needs your OK" is open: true for a short yes, false for a short no, null for anything else.
-const YES = /^(?:(?:jassi|ok(?:ay)?|yes|yeah|yep|yup|ya|haan?|han|ji|sure|please|correct|right|confirm(?:ed)?|absolutely|of course|go ahead|go on|go|do it|send it|send|send that|yes send it|yes please|sounds good|perfect|fine|alright|all right)[\s,.!]*)+$/i;
+const YES = /^(?:(?:jassi|yes|yeah|yep|yup|haan?|han|ji|sure|okay|ok|confirm(?:ed)?|absolutely|of course|go ahead|do it|send it|yes please|yes send it|yes do it)[\s,.!]*)+$/i;
 const NO = /^(?:(?:no|nope|nah|nahi|na|cancel|don'?t|do not|stop|wait|hold on|never ?mind|not now|leave it|don'?t send( it)?)[\s,.!]*)+$/i;
 function okWord(text) {
   if (!pendingOk || pendingOk.level !== "confirm") return null;
   const t = String(text || "").trim();
   if (!t || t.split(/\s+/).length > 6) return null;
+  // Never its own voice: the mic can catch the end of "…Should I go ahead?", and that must not answer the question.
+  const bare = x => String(x || "").toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").replace(/\s+/g, " ").trim();
+  if (lastSaid && performance.now() - lastSaid.at < 30000 && bare(lastSaid.text).includes(bare(t))) return null;
   return NO.test(t) ? false : YES.test(t) ? true : null;
 }
+let lastSaid = null;   // what J.A.S.S.I said last, and when
 function markEarly(i, u, ms) {
   const el = document.querySelector(`.act[data-u="${u.t0}"][data-i="${i}"]`);
   if (!el) return;
@@ -422,7 +427,7 @@ function showOk(a) {
   $("#ok-finger").hidden = a.level !== "fingerprint";
   $("#f-fill").style.strokeDashoffset = 339.3; $("#finger").classList.remove("done");
   sfx.alert();
-  speak(a.level === "fingerprint" ? `${a.title}. I need your fingerprint.` : `${a.title}. Should I go ahead?`);
+  speak(a.level === "fingerprint" ? `${a.title}. I need your fingerprint.` : `${a.title}. Shall I?`);
   if (native && document.hidden) native.notify({ title: a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK", body: a.title });
   clearInterval(showOk.t);
   const end = a.at + a.timeoutMs;
