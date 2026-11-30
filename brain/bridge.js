@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findClaude, claudeCommand, needsCmd } from "./claude_bin.js";
 
 // `npm run brain:cloud` -> use JASSI_CLOUD_URL / JASSI_CLOUD_BRAIN_TOKEN from .env (written when you deploy)
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,7 +29,7 @@ const URL_ = ((CLOUD ? process.env.JASSI_CLOUD_URL : process.env.JASSI_URL) || "
 const TOKEN = (CLOUD ? process.env.JASSI_CLOUD_BRAIN_TOKEN : process.env.JASSI_BRAIN_TOKEN) || "";
 const MODEL = process.env.JASSI_CLAUDE_MODEL || "claude-haiku-5-5";
 let EFFORT = process.env.JASSI_CLAUDE_EFFORT || "medium";
-const CLAUDE = process.env.CLAUDE_BIN || [path.join(os.homedir(), ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find(p => fs.existsSync(p)) || "claude";
+const CLAUDE = findClaude({ home: os.homedir(), exists: f => fs.existsSync(f) });
 const HOME = path.join(os.homedir(), ".jassi");
 const log = (...a) => console.log("  [brain]", new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata" }), ...a);
 
@@ -72,7 +73,7 @@ function accountEnv() {
   const env = { ...process.env };
   for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "JASSI_BRAIN_TOKEN"]) delete env[k];
   let tok = "";
-  try { tok = execFileSync("security", ["find-generic-password", "-s", "JASSI-claude-pulin", "-a", "pulin", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
+  if (process.platform === "darwin") try { tok = execFileSync("security", ["find-generic-password", "-s", "JASSI-claude-pulin", "-a", "pulin", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
   if (tok) { fs.mkdirSync(path.join(HOME, "claude"), { recursive: true }); env.CLAUDE_CONFIG_DIR = path.join(HOME, "claude"); env.CLAUDE_CODE_OAUTH_TOKEN = tok; }
   return { env, which: tok ? "Pulin (saved token)" : "Pulin (normal claude login)" };
 }
@@ -96,10 +97,33 @@ function mcpConfig(uid) {
 
 // WebFetch runs on this Mac, so it could reach this Mac's localhost and home network. Only the owner gets it;
 // invited people get WebSearch (runs at Anthropic) and the jassi tools.
+// A claude.cmd (npm on Windows) is started through cmd.exe, which can't carry the long, many-line system prompt
+// as an argument: it goes in a file then.
+function systemPrompt() {
+  if (!needsCmd(CLAUDE)) return ["--system-prompt", SYSTEM];
+  const file = path.join(HOME, "system-prompt.txt");
+  fs.writeFileSync(file, SYSTEM, { mode: 0o600 });
+  return ["--system-prompt-file", file];
+}
+
+// Start Claude Code (no console window on Windows), and stop it with everything it started: on Windows a .cmd runs
+// inside cmd.exe, and ending only that would leave Claude Code itself running.
+function startClaude(args, opts) {
+  const [cmd, argv, extra] = claudeCommand(CLAUDE, args);
+  return spawn(cmd, argv, { ...opts, ...extra, windowsHide: true });
+}
+function stopClaude(p) {
+  if (!p) return;
+  if (process.platform === "win32" && p.pid && p.exitCode === null) {
+    try { return void spawn("taskkill", ["/pid", String(p.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {}); } catch {}
+  }
+  try { p.kill(); } catch {}
+}
+
 function claudeArgs(cfg, owner) {
   const web = owner ? ["WebSearch", "WebFetch"] : ["WebSearch"];
   return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--no-session-persistence", "--setting-sources", "", "--system-prompt", SYSTEM,
+    "--no-session-persistence", "--setting-sources", "", ...systemPrompt(),
     "--tools", web.join(","), "--mcp-config", cfg, "--strict-mcp-config",
     "--allowedTools", ["mcp__jassi", ...web].join(" "), "--model", MODEL, ...(EFFORT ? ["--effort", EFFORT] : [])];
 }
@@ -112,11 +136,11 @@ function worker(uid, owner) {
     if (idle) idle.stop();
   }
   w = { uid, proc: null, buf: "", current: null, text: "", queue: [], lastUsed: Date.now(), stopped: false, turns: 0, recent: [], carry: "", idleTimer: null };
-  w.stop = () => { w.stopped = true; clearTimeout(w.idleTimer); procs.delete(uid); try { w.proc?.kill(); } catch {} };
+  w.stop = () => { w.stopped = true; clearTimeout(w.idleTimer); procs.delete(uid); stopClaude(w.proc); };
   w.start = () => {
     const { env } = accountEnv();
     let errText = "";
-    const p = spawn(CLAUDE, claudeArgs(mcpConfig(uid), owner), { env, cwd: HOME, stdio: ["pipe", "pipe", "pipe"] });
+    const p = startClaude(claudeArgs(mcpConfig(uid), owner), { env, cwd: HOME, stdio: ["pipe", "pipe", "pipe"] });
     w.proc = p; w.buf = ""; w.turns = 0;
     p.stdout.setEncoding("utf8");
     p.stdout.on("data", d => { if (w.proc !== p) return; w.buf += d; let i; while ((i = w.buf.indexOf("\n")) >= 0) { const line = w.buf.slice(0, i); w.buf = w.buf.slice(i + 1); onLine(w, line); } });
@@ -136,7 +160,7 @@ function worker(uid, owner) {
     w.carry = w.recent.length ? "[Earlier, for context only (already handled, don't redo): " + w.recent.map(r => `asked "${r.q}" → you said "${r.a}"`).join("; ") + "]\n" : "";
     w.recent = [];
     w.start();
-    try { old.kill(); } catch {}
+    stopClaude(old);
     log(`fresh conversation for ${short(uid)} (${why})`);
   };
   w.start();
@@ -195,7 +219,7 @@ function probe() {
   return new Promise(resolve => {
     const { env, which } = accountEnv();
     log(`checking Claude Code · ${MODEL}${EFFORT ? " · " + EFFORT : ""} · account: ${which}`);
-    const p = spawn(CLAUDE, ["-p", "Reply with exactly: ok", "--model", MODEL, ...(EFFORT ? ["--effort", EFFORT] : []), "--setting-sources", "", "--strict-mcp-config", "--tools", ""], { env, cwd: HOME });
+    const p = startClaude(["-p", "Reply with exactly: ok", "--model", MODEL, ...(EFFORT ? ["--effort", EFFORT] : []), "--setting-sources", "", "--strict-mcp-config", "--tools", ""], { env, cwd: HOME });
     let out = "";
     p.stdout.on("data", d => out += d); p.stderr.on("data", d => out += d);
     p.on("exit", code => {
