@@ -391,7 +391,7 @@ function bindCard(li, r) {
   if (r.ok && r.emails) li.querySelector(".say").innerHTML = r.emails.map(m => `<div>• <b>${esc(m.from)}</b>: ${esc(m.subject)}${m.warning ? ` <span class="tag block">${esc(m.warning)}</span>` : ""}</div>`).join("");
   pulseApp(r.tool);
 }
-const openLabel = r => ({ send_message: r.via === "instagram" ? "Open Instagram" : "Open WhatsApp · tap Send", add_to_cart: "See results", draft_message: "Open WhatsApp · tap Send", send_email: "Open email", draft_email: "Open the draft", directions: "Start in Maps", play: "Play", web_search: "See results", open_app: "Open" })[r.tool] || "Open";
+const openLabel = r => ({ call_person: r.open?.startsWith("tel:") ? "Call" : "Open WhatsApp", send_message: r.via === "instagram" ? "Open Instagram" : "Open WhatsApp · tap Send", add_to_cart: "See results", draft_message: "Open WhatsApp · tap Send", send_email: "Open email", draft_email: "Open the draft", directions: "Start in Maps", play: "Play", web_search: "See results", open_app: "Open" })[r.tool] || "Open";
 const TOOL_APP = { order_food: "swiggy", pay: "razorpay", add_event: "calendar", list_events: "calendar", draft_message: "whatsapp", send_message: "whatsapp", send_email: "gmail", draft_email: "gmail", read_email: "gmail", directions: "maps", play: "youtube", web_search: "youtube", business_brief: "books", chase_unpaid: "books" };
 function pulseApp(tool) {
   const el = document.querySelector(`.apps li[data-id="${TOOL_APP[tool]}"]`);

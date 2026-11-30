@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { rt, freshState, makeBus, makeApprovals } from "../server/runtime.js";
 import { classifyAll } from "../server/catalog.js";
-import { makeDeviceHub, pairDevice, deviceFor, nextOp, deviceResult, saveScan } from "../server/device.js";
+import { makeDeviceHub, pairDevice, deviceFor, nextOp, deviceResult, saveScan, withDevice } from "../server/device.js";
 import { call, stepToCall } from "../server/tools.js";
 import { mcpRespond } from "../server/mcp.js";
 
@@ -77,18 +77,29 @@ test("protocols: built in, saved, listed, run once a day on schedule, deleted; v
   } finally { p.stop(); }
 });
 
+const BOOK = [
+  { name: "Mom", numbers: [{ number: "+91 98000 00002", label: "mobile" }] },
+  { name: "Riya", numbers: [{ number: "080 2345 6789", label: "home" }, { number: "+919800000003", label: "mobile" }] },
+  { name: "Pulin Chaudhari", numbers: [{ number: "+91 90000 11111", label: "mobile", primary: true }] },
+  { name: "Aditi Sinha", numbers: [{ number: "9000022222" }] }, { name: "Aditi Rao", numbers: [{ number: "9000033333" }] },
+];
+const contactsOp = op => ({ ok: true, data: { matches: BOOK.filter(c => op.args.name.toLowerCase().split(" ").every(w => c.name.toLowerCase().includes(w))) } });
+
 test("a scheduled protocol that sends something still asks", async () => {
   fresh();
+  const phone = await device("android", [], contactsOp);
   const asked = autoAnswer(false);
   await call("protocol_save", { name: "nag", steps: [{ tool: "call_person", args: { to: "Mom" } }], at: "09:00" }, { origin: "you" });
   const r = await call("protocol_run", { name: "nag", scheduled: true }, { origin: "you" });
   assert.equal(asked.length, 1); assert.equal(r.results[0].ok, false);
+  phone.stop();
 });
 
 test("call_person and send_sms: asked first, dialer's Call pressed, text checked before Send", async () => {
   fresh();
   let sent = false;
   const p = await device("android", [], op => {
+    if (op.op === "contacts") return contactsOp(op);
     if (op.op === "call") return { ok: true, data: { how: "dial", app: "com.google.android.dialer" } };
     if (op.op === "sms") return { ok: true, data: { how: "compose", app: "com.google.android.apps.messaging" } };
     if (op.op === "screen_read") return { ok: true, data: op._app === "sms" ? {} : (p?.ops.some(o => o.op === "sms")
@@ -107,6 +118,152 @@ test("call_person and send_sms: asked first, dialer's Call pressed, text checked
     assert.equal(t.ok, true, t.say); assert.equal(t.sent, true);
     assert.deepEqual(asked.map(a => a.level), ["confirm", "confirm"]);
   } finally { p.stop(); }
+});
+
+test("calls use the contacts on the device: the real number is in the question, doubts are asked about", async () => {
+  fresh();
+  const p = await device("android", [], op => op.op === "contacts" ? contactsOp(op) : { ok: true, data: { how: "calling" } });
+  const asked = autoAnswer(true);
+  try {
+    const r = await call("call_person", { to: "pulin chaudhari", number: "+911111111111" }, { origin: "you" });   // a caller can't slip in a number
+    assert.equal(r.say, "Calling Pulin Chaudhari.");
+    assert.equal(p.ops.find(o => o.op === "call").args.number, "+919000011111");
+    assert.equal(asked[0].title, "Call Pulin Chaudhari"); assert.match(asked[0].detail, /\+919000011111/);
+    const two = await call("call_person", { to: "Aditi" }, { origin: "you" });
+    assert.equal(two.level, "need"); assert.match(two.say, /More than one contact matches "Aditi": Aditi Sinha, Aditi Rao\. Which one\?/);
+    const none = await call("call_person", { to: "Nobody" }, { origin: "you" });
+    assert.match(none.say, /couldn't find "Nobody" in your contacts/);
+    assert.equal((await call("call_person", { to: "Riya" }, { origin: "you" })).ok, true);
+    assert.equal(p.ops.filter(o => o.op === "call").at(-1).args.number, "+919800000003");   // the mobile, not the landline
+    const n = p.ops.length;
+    await call("call_person", { to: "+91 97417 59571" }, { origin: "you" });                  // a spoken number needs no lookup
+    assert.deepEqual(p.ops.slice(n).map(o => o.op), ["call"]);
+    assert.equal(asked.length, 3);                                                            // nothing was asked for the two doubts
+  } finally { p.stop(); }
+});
+
+test("calls: no contacts permission, an old app, and a phone that isn't listening are each said plainly", async () => {
+  fresh();
+  for (const [error, words] of [["contacts_permission", /permission to read your contacts/], ["unknown_op", /Update the J\.A\.S\.S\.I app/], ["locked", /locked/]]) {
+    const p = await device("android", [], () => ({ ok: false, error }));
+    try { assert.match((await call("call_person", { to: "Mom" }, { origin: "you" })).say, words); } finally { p.stop(); rt.state.devices = {}; rt.deviceHub = makeDeviceHub(); }
+  }
+  const { deviceId } = await pairDevice({ platform: "android" });   // paired, but the app never asks for work
+  const r = await withDevice(deviceId, () => call("call_person", { to: "+919741759571" }, { origin: "you" }));
+  assert.equal(r.ok, false); assert.match(r.say, /Your phone isn't listening.*Accessibility/);
+});
+
+test("calls from an iPhone: a number opens the phone's own Call box; a name is asked for as a number", async () => {
+  fresh();
+  const asked = autoAnswer(true);
+  const from = fn => withDevice("", fn, "ios");
+  const r = await from(() => call("call_person", { to: "+91 97417 59571" }, { origin: "you" }));
+  assert.equal(r.open, "tel:+919741759571"); assert.equal(r.dialed, false);
+  assert.match((await from(() => call("call_person", { to: "Mom" }, { origin: "you" }))).say, /can't read the contacts.*call Mom on WhatsApp/);
+  assert.equal((await from(() => call("call_person", { to: "Mom", via: "whatsapp" }, { origin: "you" }))).open, "https://wa.me/");
+  assert.equal(asked.length, 2);
+});
+
+test("WhatsApp call on a Mac is one step, to the Mac only", async () => {
+  fresh();
+  const apps = [{ id: "net.whatsapp.whatsapp", name: "WhatsApp" }];
+  const phone = await device("android", [{ id: "com.whatsapp", name: "WhatsApp" }], () => ({ ok: true, data: {} }));
+  const mac = await device("macos", apps, op => ({ ok: true, data: { chat: "Aditi Sinha", calling: true, options: [] } }));
+  autoAnswer(true);
+  try {
+    const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
+    const r = await withDevice(macId, () => call("call_person", { to: "Aditi Sinha", via: "whatsapp", video: true }, { origin: "you" }));
+    assert.equal(r.say, "Calling Aditi Sinha on WhatsApp video.");
+    assert.deepEqual(mac.ops.map(o => [o.op, o.args.video]), [["chat_call", true]]);
+    assert.equal(phone.ops.length, 0);
+  } finally { phone.stop(); mac.stop(); }
+});
+
+test("a call asked on one device never looks up contacts or dials on another", async () => {
+  fresh();
+  const phone = await device("android", [], contactsOp);
+  const mac = await device("macos", [], op => op.op === "contacts" ? contactsOp(op) : { ok: true, data: { how: "dial" } });
+  autoAnswer(true);
+  try {
+    const macId = Object.values(rt.state.devices).find(d => d.platform === "macos").id;
+    const r = await withDevice(macId, () => call("call_person", { to: "Mom" }, { origin: "you" }));
+    assert.equal(r.say, "Mom's number is ready to dial. Tap Call.");
+    assert.equal(phone.ops.length, 0);
+    assert.deepEqual(mac.ops.map(o => o.op), ["contacts", "call"]);
+  } finally { phone.stop(); mac.stop(); }
+});
+
+// A pretend WhatsApp on the phone: chat list -> search -> chat -> call button (-> "Start voice call?") -> ringing.
+function fakeWhatsApp({ menu = false, ask = false, names = ["Aditi Sinha"] } = {}) {
+  let screen = "list", q = "";
+  const app = { id: "com.whatsapp", name: "WhatsApp" };
+  const t = (n, text, extra = {}) => ({ n, role: "item", text, ...extra });
+  const nodes = () => screen === "list" ? [t(0, "Search", { clickable: true })]
+    : screen === "search" ? [t(0, q, { editable: true, hint: "Search…" }), ...(q ? names.map((x, i) => t(i + 1, x, { clickable: true })) : [])]
+    : screen === "chat" ? [t(0, names[0]), ...(menu ? [t(1, "Call", { clickable: true })] : [t(1, "Video call", { clickable: true }), t(2, "Voice call", { clickable: true })]), t(3, "", { editable: true, hint: "Message" })]
+    : screen === "menu" ? [t(0, "Voice call", { clickable: true }), t(1, "Video call", { clickable: true })]
+    : screen === "ask" ? [t(0, "Start voice call?"), t(1, "Cancel", { clickable: true }), t(2, "Call", { clickable: true })]
+    : [t(0, names[0]), t(1, "Ringing…")];
+  const taps = [];
+  return { taps, op: op => {
+    if (op.op === "screen_read") return { ok: true, data: { app, nodes: nodes() } };
+    if (op.op === "screen_act") {
+      const hit = nodes().find(x => x.n === op.args.n);
+      if (op.args.action === "type") q = op.args.text;
+      else if (op.args.action === "tap") {
+        taps.push(hit.text);
+        if (screen === "list") screen = "search";
+        else if (screen === "search") screen = "chat";
+        else if (screen === "chat" && menu) screen = "menu";
+        else if ((screen === "chat" || screen === "menu") && ask) screen = "ask";
+        else screen = "ringing";
+      }
+      return { ok: true, data: { done: true } };
+    }
+    return op.op === "chat_call" ? { ok: false, error: "unknown_op" } : { ok: true, data: { done: true } };
+  } };
+}
+
+for (const [label, opts, video, taps] of [
+  ["voice", {}, false, ["Search", "Aditi Sinha", "Voice call"]],
+  ["video", {}, true, ["Search", "Aditi Sinha", "Video call"]],
+  ["one call button, then a confirm box", { menu: true, ask: true }, false, ["Search", "Aditi Sinha", "Call", "Voice call", "Call"]],
+]) test(`WhatsApp ${label}: the chat is found by name, asked first, then its call button`, async () => {
+  fresh();
+  const wa = fakeWhatsApp(opts);
+  const p = await device("android", [{ id: "com.whatsapp", name: "WhatsApp" }], wa.op);
+  const asked = autoAnswer(true);
+  try {
+    const r = await call("call_person", { to: "Aditi Sinha", via: "whatsapp", video }, { origin: "you" });
+    assert.equal(r.called, true, r.say); assert.deepEqual(wa.taps, taps);
+    assert.equal(asked[0].title, `WhatsApp ${video ? "video" : "voice"} call Aditi Sinha`);
+    assert.equal(p.ops.some(o => o.op === "contacts"), false);
+  } finally { p.stop(); }
+});
+
+test("WhatsApp call: a no, or two chats with that name, calls nobody", async () => {
+  fresh();
+  const wa = fakeWhatsApp({ names: ["Aditi Sinha", "Aditi Rao"] });
+  const p = await device("android", [{ id: "com.whatsapp", name: "WhatsApp" }], wa.op);
+  try {
+    autoAnswer(false);
+    assert.equal((await call("call_person", { to: "Aditi", via: "whatsapp" }, { origin: "you" })).declined, true);
+    assert.equal(p.ops.length, 0);
+    rt.bus = makeBus(); rt.approvals = makeApprovals(rt.bus); autoAnswer(true);
+    const r = await call("call_person", { to: "Aditi", via: "whatsapp" }, { origin: "you" });
+    assert.equal(r.ok, false); assert.match(r.say, /More than one chat matches "Aditi".*I didn't call anyone/);
+    assert.deepEqual(wa.taps, ["Search"]);
+  } finally { p.stop(); }
+});
+
+test("voice: phone and WhatsApp calls are understood", async () => {
+  const { Parser } = await import("../public/reflex.js");
+  const first = t => { const s = new Parser([], []).parse(t); const x = [].concat(s.steps ?? s)[0]; return [x.kind, x.args]; };
+  assert.deepEqual(first("call Pulin Chaudhari"), ["call", { to: "Pulin Chaudhari" }]);
+  assert.deepEqual(first("WhatsApp call Mom"), ["call", { to: "Mom", via: "whatsapp" }]);
+  assert.deepEqual(first("call Aditi Sinha on WhatsApp"), ["call", { to: "Aditi Sinha", via: "whatsapp" }]);
+  assert.deepEqual(first("video call Riya"), ["call", { to: "Riya", via: "whatsapp", video: true }]);
+  assert.deepEqual(stepToCall({ kind: "call", args: { to: "Riya", via: "whatsapp", video: true } }), ["call_person", { to: "Riya", via: "whatsapp", video: true }]);
 });
 
 test("device controls go to the right device; settings it can't flip are opened instead", async () => {

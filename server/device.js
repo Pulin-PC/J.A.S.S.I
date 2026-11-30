@@ -201,7 +201,10 @@ export const DEVICE_SAY = {
   no_banner: "I couldn't show the Stop banner, so I didn't touch anything.",
   bad_args: "I couldn't do that step.",
   unknown_op: "Update the J.A.S.S.I app on your device to do that.",
+  contacts_permission: "J.A.S.S.I needs permission to read your contacts. Allow it on your device, then ask again.",
   notification_access: "Turn on notification access for J.A.S.S.I first. I've opened the page: switch J.A.S.S.I on there.",
   no_permission: "J.A.S.S.I needs permission for that on this device. Allow it in the settings that just opened, then try again.",
 };
-export const deviceSay = e => DEVICE_SAY[e] || "That didn't work on your device.";
+// The phone app only listens while its screen control switch is on (Android turns it off after some updates): say that.
+const PHONE_DEAF = "Your phone isn't listening to me. In Android Settings, under Accessibility, turn J.A.S.S.I on (off and on again if it already shows on), then try again.";
+export const deviceSay = e => (e === "offline" && hereDevice() && herePlatform() === "android" ? PHONE_DEAF : DEVICE_SAY[e] || "That didn't work on your device.");

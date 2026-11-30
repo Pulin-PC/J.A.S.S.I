@@ -537,7 +537,7 @@ export const TOOLS = [
 ];
 
 export const byName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
-for (const t of jarvisTools({ call: (...a) => call(...a), byName })) { TOOLS.push(t); byName[t.name] = t; }
+for (const t of jarvisTools({ call: (...a) => call(...a), byName, chatName })) { TOOLS.push(t); byName[t.name] = t; }
 const ASKS = { read: "runs on its own", self: "runs on its own (only changes the user's own stuff)", send: "asks the user first", spend: "needs the user's fingerprint" };
 // A tool that lives on a connected app's own MCP server ("notion/search"). Same shape as the built-in ones.
 function remoteTool(full) {
@@ -583,12 +583,20 @@ async function callTool(name, args = {}, { origin = "you", early = false, via = 
     throw e;
   }
   if (tool.passthrough) return tool.run(a, { origin, via });   // a doorway to another tool, which is checked and logged itself
-  const title = tool.title(a);
+  let title = tool.title(a);
   // The app must be connected (Settings -> Apps). Clock, notes, browser and memory are always on.
   const appId = name === "order_food" && /zomato/i.test(a.from || "") ? "zomato" : tool.app;
   const app = rt.demo.apps.find(x => x.id === appId && x.tier !== "blocked");
   if (app && !rt.state.settings?.apps?.[appId]) {
     return { ok: false, level: "need", needApp: appId, say: `${app.name} isn't connected yet. Turn it on in Settings, under Apps.`, title, ...base };
+  }
+  // Facts the question needs that only the device knows (who that name is in your contacts), found before you are asked.
+  if (tool.resolve) {
+    try { await tool.resolve(a); } catch (e) {
+      if (e instanceof Oops || e.friendly) return { ok: false, level: "need", say: e.message, title, ...base, ms: Date.now() - t0 };
+      throw e;
+    }
+    title = tool.title(a);
   }
   const amount = tool.amount ? tool.amount(a) : 0;
   const kind = tool.kindFor ? tool.kindFor(a) : tool.kind;
@@ -664,7 +672,7 @@ export function stepToCall(step) {
     case "volume": return ["volume", { dir: a.dir, level: a.level }];
     case "add_to_cart": return ["add_to_cart", { item: a.item, from: a.from }];
     case "device": return ["device", { action: a.action, value: a.value, on: a.on }];
-    case "call": return ["call_person", { to: a.to }];
+    case "call": return ["call_person", { to: a.to, ...(a.via ? { via: a.via } : {}), ...(a.video ? { video: true } : {}) }];
     case "sms": return ["send_sms", { to: a.to, text: a.text }];
     case "notifications": return ["notifications", {}];
     case "protocol": return ["protocol_run", { name: a.name }];

@@ -195,6 +195,16 @@ export class Parser {
     if ((m = c.match(/^(?:order|get me|buy)\s+(.+?)(?:\s+(?:from|on)\s+(swiggy|zomato|instamart))?$/i)))
       return S("order", { item: stripText(m[1]).replace(/^(my|the|a|an|some)\s+/i, ""), from: (m[2] || "swiggy").toLowerCase() }, { free: true });
 
+    // ---- calls (before messages: "WhatsApp call Mom" is a call, not a message to "call Mom")
+    // "video call Riya", "WhatsApp call Mom", "call Aditi Sinha on WhatsApp": a WhatsApp call. Plain "call X" is a phone call.
+    if ((m = c.match(/^(?:(?:make|start|place)\s+(?:an?\s+)?)?(whats ?app\s+)?(?:(video|voice|audio)[\s-]+)?(whats ?app\s+)?(?:video[\s-]?)?(?:call|phone|ring|dial)\s+(?:to\s+|with\s+)?(.+)$/i)) && !/\bmy phone\b/i.test(c)) {
+      const on = m[4].match(/^(.+?)\s+(?:on|via|in|through|over|using)\s+whats ?app(?:\s+(video))?[.!]?$/i);
+      const video = /video/i.test(c.slice(0, c.length - m[4].length)) || !!on?.[2];
+      const wa = !!(m[1] || m[3] || on || video);
+      const to = stripText(on ? on[1] : m[4]);
+      return S("call", { to, ...(wa ? { via: "whatsapp" } : {}), ...(video ? { video: true } : {}) }, { free: true });
+    }
+    if ((m = c.match(/^whats ?app\s+(video\s+|voice\s+)?call\s+(.+)$/i))) return S("call", { to: stripText(m[2]), via: "whatsapp", ...(/video/i.test(m[1] || "") ? { video: true } : {}) }, { free: true });
     // ---- messages
     // Speech engines often hear "message" as "massage" / "messages" / "massege": the same command.
     if ((m = c.replace(/^(?:massage|massege|messege|messages)\b/i, "message").replace(/^(send\s+(?:a\s+)?)(?:massage|massege|messege)\b/i, "$1message").match(/^(?:send\s+(?:a\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp)\s+to|whatsapp|message|text|msg|tell|send|ping|drop|shoot)\s+(.+)$/i))
@@ -260,7 +270,6 @@ export class Parser {
     if ((m = lc.match(/^(?:set\s+(?:the\s+)?)?brightness\s+(?:to\s+)?(\d{1,3})\s*(?:%|percent)?$/))) return S("device", { action: "brightness_set", value: Math.min(100, +m[1]) });
 
     // ---- calls, texts, notifications, protocols
-    if ((m = c.match(/^(?:call|phone|ring|dial)\s+(.+)$/i)) && !/\bmy phone\b/i.test(c)) return S("call", { to: stripText(m[1]) }, { free: true });
     if ((m = c.match(/^(?:sms|send\s+(?:an?\s+)?(?:sms|text message)\s+to)\s+(.+?)(?:\s*[,:]\s*|\s+(?:saying|that says|that|to say)\s+)(.+)$/i))) return S("sms", { to: stripText(m[1]), text: stripText(m[2]) }, { free: true });
     if (/^(?:read|check|show|any)\s+(?:me\s+)?(?:my\s+)?(?:new\s+|latest\s+|unread\s+)?(?:messages|notifications|texts)$/.test(lc)) return S("notifications", {});
     if ((m = lc.match(/^(?:run|start|begin|activate|engage|initiate)\s+(?:the\s+|my\s+)?(.+?)\s+protocol$/)) || (m = lc.match(/^(good morning|good night|focus mode|focus|lockdown)$/)))

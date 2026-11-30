@@ -73,6 +73,8 @@ This runs in native code, not in WebView JavaScript, so it keeps working while a
 | `screen_act` | `{ action: "tap" | "type" | "scroll" | "back" | "home" | "key", n?, text?, dir?, key? }` | `{ done: true }` |
 | `open_app` | `{ id }` | `{ done: true }` |
 | `list_apps` | `{}` | same as `listApps()` |
+| `contacts` | `{ name }` | `{ matches: [{ name, numbers: [{ number, label, primary? }] }] }`. Only people whose name matches, at most 12. Android and Mac; asks for contacts permission the first time (`contacts_permission` until given); Windows answers `unsupported`. No screen involved, so no banner. Never stored or logged. |
+| `chat_call` | `{ app: "whatsapp", to, video }` | `{ chat, calling, options }`. Mac: opens the chat with exactly that name and presses its own call button. Other shells answer `unknown_op` / `unsupported` and the server does it with screen steps. |
 
 Safety the shell enforces in native code, whatever the server asks:
 

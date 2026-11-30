@@ -5,8 +5,9 @@
 // call() and is checked on its own: sending asks, paying needs a fingerprint, locked apps stay locked. Protocols run
 // on a schedule start as "routine": anything that reaches other people still waits for a yes.
 import { rt, hhmm } from "./runtime.js";
-import { deviceOp, deviceSay, isOnline } from "./device.js";
-import { phoneApp, openIn, readScreen, sendMessage, screenStep } from "./phone.js";
+import { deviceOp, deviceSay, isOnline, herePlatform, targetFor } from "./device.js";
+import { phoneApp, readScreen, sendMessage, screenStep, whatsappCall } from "./phone.js";
+import { lookupNumber } from "./contacts.js";
 
 const friendly = msg => Object.assign(new Error(msg), { friendly: true });
 const need = (cond, msg) => { if (!cond) throw friendly(msg); };
@@ -16,12 +17,13 @@ const str = d => ({ type: "string", description: d });
 
 // Jobs that work a screen go one after another (two jobs must never tap the same screen at once).
 // Everything else runs side by side.
+const DIAL_BUTTON = /^(call|dial|voice call|start call|call button|call( with| using)? sim ?1)$/i;
 const SCREEN_JOBS = new Set(["send_message", "send_sms", "call_person", "play", "add_to_cart", "open_app", "web_search", "screen_open", "screen_read", "screen_act", "screen_look", "notification_reply"]);
 const NOT_INSIDE = new Set(["together", "protocol_run", "protocol_save", "protocol_delete", "run_script", "use_connection"]);
 
-async function device(op, args, where = "", ms = 20000) {
-  const target = where === "phone" ? { platform: "android" } : where === "computer" ? (isOnline("macos") ? { platform: "macos" } : { platform: "windows" }) : (isOnline("android") ? { platform: "android" } : {});
-  need(isOnline(target.platform || ""), where === "phone" ? "I can't reach your phone. Open the J.A.S.S.I app there." : deviceSay("offline"));
+async function device(op, args, where = "", ms = 20000, on = "") {
+  const target = on ? { device: on } : where === "phone" ? { platform: "android" } : where === "computer" ? (isOnline("macos") ? { platform: "macos" } : { platform: "windows" }) : (isOnline("android") ? { platform: "android" } : {});
+  need(isOnline(target.platform || "", target.device || ""), where === "phone" ? "I can't reach your phone. Open the J.A.S.S.I app there." : deviceSay("offline"));
   const r = await deviceOp(op, args, ms, target);
   if (!r.ok) throw friendly(deviceSay(r.error));
   return r;
@@ -41,7 +43,7 @@ const key = n => String(n || "").toLowerCase().replace(/\bprotocol\b/g, "").repl
 const findProto = n => protos()[key(n)] || BUILT_IN[key(n)] ? { name: key(n), ...(protos()[key(n)] || BUILT_IN[key(n)]) } : null;
 const today = () => new Date().toISOString().slice(0, 10);
 
-export function jarvisTools({ call, byName }) {
+export function jarvisTools({ call, byName, chatName }) {
   // Runs several jobs at once, each through the guard. Screen jobs share one lane; the rest go in parallel.
   async function together(tasks, ctx) {
     need(Array.isArray(tasks) && tasks.length, "Which jobs should I do?");
@@ -131,22 +133,47 @@ export function jarvisTools({ call, byName }) {
     // ---------------------------------------------------------------- calls and texts
     {
       name: "call_person", kind: "send", app: "phone",
-      description: "Phone a contact (or a number the user says). Asks the user first. Uses the phone; on a computer it hands the call to the linked iPhone / Phone Link.",
-      inputSchema: S({ to: str("contact name or phone number") }, ["to"]),
-      title: a => `Call ${a.to}`,
-      check: a => need(numberFor(a.to), `I don't have a number for "${a.to}".`),
+      description: "Call someone: a normal phone call (default), or a WhatsApp voice or video call (via \"whatsapp\"). Pass the name as the user said it, or a number they said. Phone calls look the name up in the device's own contacts; WhatsApp calls find the chat by name inside WhatsApp, so never ask for a number for those. Asks the user first. If several people match, the result lists them: ask which one.",
+      inputSchema: S({ to: str("the person's name as the user said it, or a phone number"), via: str("phone (default) | whatsapp"), video: { type: "boolean", description: "true for a WhatsApp video call" } }, ["to"]),
+      title: a => a.via === "whatsapp" ? `WhatsApp ${a.video ? "video" : "voice"} call ${a.to}` : `Call ${a.name || a.to}`,
+      prep(a) {
+        a.video = a.video === true || a.video === "true";
+        a.via = a.video || /whats|^wa$/i.test(a.via || "") ? "whatsapp" : "phone";
+        delete a.name; delete a.number; delete a.device;   // only the contacts lookup fills these in, never the caller
+      },
+      check: a => need(String(a.to || "").trim() && String(a.to).length <= 80, "Who should I call?"),
+      // Before you are asked: the exact person and number, so your yes is for that number and nothing else.
+      async resolve(a) {
+        if (a.via === "phone") {
+          Object.assign(a, await lookupNumber(a.to));
+          need(herePlatform() === "ios" || isOnline(), deviceSay("offline"));   // no point asking when nothing can dial
+        }
+        else need(phoneApp("whatsapp") || herePlatform() === "ios", "I can't reach a device with WhatsApp. Open the J.A.S.S.I app there, with screen control on.");
+      },
+      detail: a => a.via === "whatsapp"
+        ? `I'll open ${a.to}'s chat in WhatsApp and start a ${a.video ? "video" : "voice"} call the moment you say yes.`
+        : `${a.name || a.to}${a.number && a.number !== a.name ? ` · ${a.number}` : ""}\nI'll place the call the moment you say yes.`,
       async run(a) {
-        const { name, number } = numberFor(a.to);
-        const r = await device("call", { number }, "", 25000);
+        const iphone = herePlatform() === "ios";
+        if (a.via === "whatsapp") {
+          const app = phoneApp("whatsapp");
+          if (app) return whatsappCall({ app, to: chatName(a.to), video: a.video });
+          return { say: `I opened WhatsApp. Pick ${a.to} and tap the ${a.video ? "video" : "call"} button: iPhone doesn't let me do that part.`, to: a.to, called: false, open: "https://wa.me/" };
+        }
+        if (iphone) {
+          return { say: `Tap Call to ring ${a.name}.`, to: a.name, dialed: false, open: `tel:${a.number}` };
+        }
+        const { name, number } = a;
+        const r = await device("call", { number }, "", 25000, a.device);
         if (r.data?.how === "calling") return { say: `Calling ${name}.`, to: name };
         // The dialer is open with the number in it: press its Call button (the user already said yes to this call).
         const dialer = r.data?.app && { id: String(r.data.app).toLowerCase(), name: "Phone", target: { device: r.device } };
         if (dialer) {
-          for (let i = 0; i < 4; i++) {
+          for (let i = 0; i < 6; i++) {
             const s = await readScreen({ device: r.device }).catch(() => null);
-            const btn = s?.app.id === dialer.id && s.nodes.find(x => /^(call|dial|voice call|start call)$/i.test((x.text || x.hint).trim()));
+            const btn = s?.app.id === dialer.id && s.nodes.find(x => !x.editable && DIAL_BUTTON.test((x.text || x.hint).trim()));
             if (btn) { await screenStep(dialer, { action: "tap", n: btn.n }, "call"); return { say: `Calling ${name}.`, to: name }; }
-            await new Promise(res => setTimeout(res, 600));
+            await new Promise(res => setTimeout(res, 500));
           }
         }
         return { say: `${name}'s number is ready to dial. Tap Call.`, to: name, dialed: false };
@@ -154,13 +181,16 @@ export function jarvisTools({ call, byName }) {
     },
     {
       name: "send_sms", kind: "send", app: "phone",
-      description: "Send a text message (SMS) to a contact from the user's phone, or from a Mac through Messages. Asks the user first, then checks it went.",
+      description: "Send a text message (SMS) from the user's phone, or from a Mac through Messages, to a name in their contacts or a number. Asks the user first, then checks it went.",
       inputSchema: S({ to: str("contact name or phone number"), text: str("the message") }, ["to", "text"]),
-      title: a => `Text ${a.to}`,
-      check(a) { need(numberFor(a.to), `I don't have a number for "${a.to}".`); need(typeof a.text === "string" && a.text.trim() && a.text.length <= 1000, "What should the text say?"); },
+      title: a => `Text ${a.name || a.to}`,
+      prep(a) { delete a.name; delete a.number; delete a.device; },
+      check(a) { need(String(a.to || "").trim() && String(a.to).length <= 80, "Who should I text?"); need(typeof a.text === "string" && a.text.trim() && a.text.length <= 1000, "What should the text say?"); },
+      async resolve(a) { Object.assign(a, await lookupNumber(a.to)); },
+      detail: a => `To ${a.name}${a.number !== a.name ? ` · ${a.number}` : ""}: "${cut(a.text, 300)}"`,
       async run(a) {
-        const { name, number } = numberFor(a.to);
-        const r = await device("sms", { number, text: a.text }, "", 25000);
+        const { name, number } = a;
+        const r = await device("sms", { number, text: a.text }, "", 25000, a.device);
         if (r.data?.sent) return { say: `Texted ${name}.`, to: name, sent: true };
         // Phone: the messages app is open with the text typed in. Tap its Send when the box holds exactly that text.
         const app = { id: String(r.data?.app || "").toLowerCase(), name: "Messages", target: { device: r.device } };
@@ -244,14 +274,5 @@ export function jarvisTools({ call, byName }) {
   ];
 }
 
-// A contact's number, or a number said out loud (+91…, 10 digits). Never a guess from a partial name.
-export function numberFor(who) {
-  const w = String(who || "").trim();
-  const digits = w.replace(/[\s()-]/g, "");
-  if (/^\+?\d{10,15}$/.test(digits)) return { name: w, number: digits.startsWith("+") ? digits : digits.length === 10 ? "+91" + digits : "+" + digits };
-  const n = w.toLowerCase();
-  const c = (rt.demo?.contacts || []).find(x => x.name.toLowerCase() === n || (x.aliases || []).includes(n));
-  return c?.phone ? { name: c.name, number: "+" + String(c.phone).replace(/\D/g, "") } : null;
-}
 export const PROTOCOLS_BUILT_IN = Object.keys(BUILT_IN);
 export { hhmm };
