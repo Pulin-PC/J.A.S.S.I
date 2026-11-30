@@ -35,8 +35,10 @@ async function waitFor(req: Request, id: string, waitSec: number) {
     if (ans) {
       await db(req, `relay_calls?id=eq.${id}`, { method: "DELETE" });
       const type = typeof ans.type === "string" && !/html/i.test(ans.type) ? ans.type : "application/json";
-      return new Response(typeof ans.body === "string" ? ans.body : JSON.stringify(ans.body ?? null),
-        { status: Number.isInteger(ans.status) && ans.status >= 200 && ans.status < 600 ? ans.status : 200, headers: { ...cors, "content-type": type } });
+      const status = Number.isInteger(ans.status) && ans.status >= 200 && ans.status < 600 ? ans.status : 200;
+      const empty = status === 204 || status === 205 || status === 304;   // these may not carry a body at all
+      return new Response(empty ? null : typeof ans.body === "string" ? ans.body : JSON.stringify(ans.body ?? null),
+        { status, headers: { ...cors, "content-type": type } });
     }
     await sleep(n < 20 ? 100 : n < 60 ? 250 : 500);   // quick at first, then gentler
   }
@@ -59,6 +61,13 @@ Deno.serve(async (req: Request) => {
     try { call = JSON.parse(text); } catch { return json(400, { error: "bad_json" }); }
     const path = String(call.path ?? ""), method = String(call.method ?? "GET").toUpperCase();
     if (!path.startsWith("/api/") || !["GET", "POST"].includes(method)) return json(400, { error: "bad_call" });
+
+    // Invite only: the phone link is for people on the invite list or approved by the owner.
+    const acc = await db(req, "rpc/my_access", { method: "POST", body: "{}" });
+    if (acc.status === 401 || acc.status === 403) return json(401, { error: "sign_in" });
+    const access = acc.ok ? await acc.json() : "none";
+    if (access !== "approved") return json(403, { error: "not_approved", status: access,
+      say: access === "denied" ? "The owner of J.A.S.S.I said no to this account." : "Your account is waiting for the owner's approval. You'll get in as soon as they say yes." });
 
     // Is this person's computer on? (It checks in every half minute.) If not, say so at once instead of hanging.
     const since = new Date(Date.now() - ONLINE_MS).toISOString();

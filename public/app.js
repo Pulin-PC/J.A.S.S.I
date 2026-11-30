@@ -99,6 +99,17 @@ function reply(text, err = false) {
   clearInterval(reply.t);
   reply.t = setInterval(() => { el.textContent = text.slice(0, ++i); if (i >= text.length) clearInterval(reply.t); }, 12);
 }
+// The owner's J.A.S.S.I: someone new signed in and is asking to use the phone link and voice.
+function accessToast(d) {
+  for (const p of d.fresh || []) toast("New sign-in request", `${p.name || p.email} (${p.email}) wants to use J.A.S.S.I.`, "", { label: "Review", fn: () => openSettings("people") });
+}
+// On start, the owner hears about requests that came in while J.A.S.S.I was closed.
+async function accessOnStart() {
+  try {
+    const a = await fetch("/api/access", { headers: hereHeaders() }).then(r => r.ok ? r.json() : null);
+    if (a?.owner && a.pending?.length) toast("Sign-in requests", `${a.pending.length} ${a.pending.length === 1 ? "person is" : "people are"} waiting for your approval.`, "", { label: "Review", fn: () => openSettings("people") });
+  } catch {}
+}
 function toast(title, body, cls = "", action) {
   const t = document.createElement("div");
   t.className = "toast " + cls;
@@ -869,6 +880,8 @@ async function refresh() {
   if (res.status === 401) { showSignin(await res.json()); throw new Error("signed out"); }
   // The phone app reaches J.A.S.S.I on your computer: when that computer is off (or there's no internet), say so.
   if (res.status === 503) { showSignin({ ...(await res.json().catch(() => ({}))), unreachable: true }); throw new Error("computer offline"); }
+  // …or this account is still waiting for the owner's yes (invite only).
+  if (res.status === 403) { const j = await res.json().catch(() => ({})); if (j.error === "not_approved") { showSignin({ ...j, unreachable: true }); throw new Error("not approved"); } }
   S = await res.json();
   setHereUser(S.me?.email);
   parser = new Parser(S.contacts, S.blocked);
@@ -931,6 +944,7 @@ function connect() {
   es.addEventListener("report", e => showReport(JSON.parse(e.data)));
   es.addEventListener("thinking", () => setMode("thinking"));
   es.addEventListener("brain", () => refresh());
+  es.addEventListener("access", e => accessToast(JSON.parse(e.data)));
   es.onerror = () => live(false);
 }
 
@@ -1085,3 +1099,4 @@ if (LS.get("jassi.sim") === "off") $("#sim").checked = false;
 $("#boot").onclick = () => $("#boot").classList.add("gone");
 
 buildReactor(); field(); clock(); setInterval(clock, 1000); connect(); setMode("idle"); boot();
+setTimeout(accessOnStart, 4000);

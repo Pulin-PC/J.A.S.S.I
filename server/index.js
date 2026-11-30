@@ -59,15 +59,25 @@ const computer = (() => {   // this computer as one of your devices: an id made 
   fs.writeFileSync(file, JSON.stringify(c), { mode: 0o600 });
   return c;
 })();
-let relay = null;
+let relay = null, access = null;
 const account = makeAccount({ file: path.join(DATA, "account.json"), redirect: `http://localhost:${PORT}/auth/account/callback`, home: rt.origin + "/",
-  onChange: () => { account.signedIn ? relay?.start() : relay?.stop(); rt.bus.emit("brain", {}); } });
-relay = makeRelay({ account, api, log: m => console.log("  [relay]", m),
+  onChange: () => { account.signedIn ? (relay?.start(), access?.start()) : (relay?.stop(), access?.stop()); rt.bus.emit("brain", {}); } });
+access = (await import("./access.js")).makeAccess({ account, log: m => console.log("  [access]", m) });
+// Your phone, over the relay, gets the same API plus the sign-in requests (so the owner can approve from the phone).
+const relayApi = async (method, pathname, body, headers, query) => {
+  const out = obj => ({ status: 200, type: "application/json", body: JSON.stringify(obj) });
+  if (pathname === "/api/access" && method === "GET") return out(await access.list());
+  if (pathname === "/api/access/decide" && method === "POST") { let b = {}; try { b = JSON.parse(body || "{}"); } catch {} return out(await access.decide(b.user_id, b.approve === true)); }
+  return api(method, pathname, body, headers, query);
+};
+relay = makeRelay({ account, api: relayApi, log: m => console.log("  [relay]", m),
   me: { id: computer.id, platform: process.platform === "win32" ? "windows" : "macos", name: (process.env.JASSI_COMPUTER_NAME || (await import("node:os")).hostname()).replace(/\.local$/, "").slice(0, 60) } });
-const accountInfo = () => ({ signedIn: account.signedIn, user: account.user, relay: { on: relay.on, live: relay.live }, computer: computer.id });
+const accountInfo = () => ({ signedIn: account.signedIn, user: account.user, relay: { on: relay.on, live: relay.live }, computer: computer.id, access: access.me.access, owner: access.me.owner, pending: access.pending });
 
 // Ears for devices whose own engine can't listen (the Windows app): ElevenLabs speech-to-text (server/voice.js).
-const voice = process.env.ELEVENLABS_API_KEY ? (await import("./voice.js")).makeVoice({ key: process.env.ELEVENLABS_API_KEY }) : null;
+// Normally the hosted voice (the key stays in the cloud, for approved accounts); a developer's own key in .env wins.
+const voiceLib = await import("./voice.js");
+const voice = process.env.ELEVENLABS_API_KEY ? voiceLib.makeVoice({ key: process.env.ELEVENLABS_API_KEY }) : voiceLib.makeCloudVoice({ account });
 const readBytes = (req, max) => new Promise(r => { const parts = []; let n = 0; req.on("data", c => { n += c.length; if (n > max) { req.destroy(); return r(null); } parts.push(c); }); req.on("end", () => r(Buffer.concat(parts))); req.on("error", () => r(null)); });
 
 // The same page rules the hosted site sent: only our own scripts, no framing, no sniffing.
@@ -120,7 +130,13 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/auth/account/start") return send(await account.start(url.searchParams));
       if (url.pathname === "/auth/account/callback") return send(await account.callback(url.searchParams));
     }
-    if (url.pathname === "/api/account") return json(200, accountInfo());
+    if (url.pathname === "/api/account") { if (account.signedIn) await access.check(); return json(200, accountInfo()); }
+    // Sign-in requests (the owner sees them all and decides; everyone else sees only their own state).
+    if (url.pathname === "/api/access" && req.method === "GET") return json(200, await access.list());
+    if (url.pathname === "/api/access/decide" && req.method === "POST") {
+      let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
+      return json(200, await access.decide(b.user_id, b.approve === true));
+    }
     if (url.pathname === "/api/account/signout" && req.method === "POST") { await account.signOut(); return json(200, accountInfo()); }
     if (url.pathname === "/api/events/poll") return send(await eventsPoll(url.searchParams));
     if (url.pathname === "/api/transcribe" && req.method === "POST") {   // WAV in, words out
@@ -162,7 +178,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  MCP endpoint          →  ${local}/mcp`);
   console.log(`  Diary                 →  ${rt.diaryLabel}`);
   console.log(`  Phone link            →  ${account.signedIn ? "on · signed in as " + account.user.email : "off (sign in under Settings to reach this computer from your phone)"}`);
-  if (account.signedIn) relay.start();
+  if (account.signedIn) { relay.start(); access.start(); }
   if (process.env.JASSI_BRAIN === "off") return console.log("  Brain                 →  off (JASSI_BRAIN=off)\n");
   console.log("  Brain                 →  starting Claude Code…\n");
   // Same idea as the JARVIS dashboard: one warm Claude Code process is the brain.
