@@ -36,7 +36,8 @@ export function makeAccess({ account, log = () => {} }) {
     await check();
     if (!me.owner) return { ...me, pending: [], decided: [] };
     const r = await account.db("access_requests?status=neq.pending&select=user_id,email,name,status,decided_at&order=decided_at.desc&limit=20");
-    return { ...me, pending, decided: r.ok ? await r.json() : [] };
+    const mine = account.user?.id;
+    return { ...me, pending, decided: (r.ok ? await r.json() : []).filter(p => p.user_id !== mine) };   // never yourself
   }
   async function decide(userId, approve) {
     if (!/^[0-9a-f-]{36}$/.test(String(userId || ""))) return { ok: false, say: "That request isn't valid." };
