@@ -17,7 +17,7 @@ adb install -r ~/Library/Caches/jassi/android/app/outputs/apk/debug/app-debug.ap
 ```
 
 - Build output goes to `~/Library/Caches/jassi/android/` (outside the synced folder). Change it with `-Pjassi.buildRoot=/some/folder`.
-- The app opens the live site by default. To point it at a local server: add `-PjassiUrl=http://localhost:8787` (plain HTTP works for `localhost` in debug builds only) and run `adb reverse tcp:8787 tcp:8787` so the phone's `localhost` is your computer.
+- The web screens ship inside the APK: the build copies the repository's `public/` into `assets/public/`, served at `https://appassets.androidplatform.net/index.html`. Every `/api` call goes to the owner's computer through the Supabase relay as the signed-in J.A.S.S.I account (`Relay.kt`, `Accounts.kt`). In debug builds, `node dev/cdp.mjs 'jassiNative.accountPassword(email, password)'` signs in with a password account for testing.
 - Installed with `adb`, the app can be switched on under Settings → Accessibility straight away. Installed from an APK file, see "Restricted settings" below.
 
 ## Try it without the real server

@@ -23,6 +23,7 @@ object Accounts {
         }
         return Account(UrlHttp(), store, onChange = { state ->
             Shell.bridge?.event(JSONObject(state.toString()).put("type", "account"))
+            if (state.optBoolean("signedIn")) DeviceChannel.refresh(app)   // a paired phone checks in at once, not after its back-off
         }).also { account = it }
     }
 
