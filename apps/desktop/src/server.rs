@@ -18,7 +18,6 @@ use tauri::{AppHandle, Manager, Url};
 pub const PREFERRED_PORT: u16 = 7777;
 /// The server needs Node.js 20 or newer.
 const NODE_MIN: u32 = 20;
-const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
 /// Runs in Node before the server. The app holds the other end of stdin: when the app goes away for any
 /// reason (quit, crash, update), stdin closes and the server stops itself and its brain.
@@ -140,20 +139,39 @@ pub fn choose_port(app: &AppHandle) -> u16 {
 
 /// Where Node may be, best first: the one shipped inside the app, the usual install places, then PATH.
 pub fn node_candidates(resources: Option<&Path>, path_var: Option<&OsStr>, program_files: &[PathBuf]) -> Vec<PathBuf> {
+    candidates(cfg!(windows), resources, path_var, program_files)
+}
+
+/// `node_candidates` for either kind of computer, so the Windows rules are tested on a Mac too.
+fn candidates(windows: bool, resources: Option<&Path>, path_var: Option<&OsStr>, program_files: &[PathBuf]) -> Vec<PathBuf> {
+    let node = if windows { "node.exe" } else { "node" };
     let mut list = Vec::new();
     if let Some(r) = resources {
-        list.push(r.join("node").join(NODE));
+        list.push(r.join("node").join(node));
     }
-    if cfg!(windows) {
-        list.extend(program_files.iter().map(|p| p.join("nodejs").join(NODE)));
+    if windows {
+        list.extend(program_files.iter().map(|p| p.join("nodejs").join(node)));
     } else {
         list.push("/opt/homebrew/bin/node".into());
         list.push("/usr/local/bin/node".into());
     }
     if let Some(p) = path_var {
-        list.extend(std::env::split_paths(p).filter(|d| d.is_absolute()).map(|d| d.join(NODE)));
+        list.extend(path_dirs(windows, p).into_iter().map(|d| d.join(node)));
     }
     list
+}
+
+/// The absolute folders in PATH, never a relative one (that would mean whatever folder we happen to be in).
+/// Windows: separated by `;`, and an entry may be quoted ("C:\Program Files\nodejs").
+fn path_dirs(windows: bool, path_var: &OsStr) -> Vec<PathBuf> {
+    if !windows {
+        return std::env::split_paths(path_var).filter(|d| d.is_absolute()).collect();
+    }
+    let absolute = |d: &str| {
+        let b = d.as_bytes();
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) || d.starts_with(r"\\")
+    };
+    path_var.to_string_lossy().split(';').map(|d| d.trim().trim_matches('"')).filter(|d| absolute(d)).map(PathBuf::from).collect()
 }
 
 /// "v22.11.0" → 22
@@ -377,6 +395,8 @@ mod tests {
         assert_eq!(origin(51234).origin().ascii_serialization(), "http://localhost:51234");
     }
 
+    const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
     #[test]
     fn the_bundled_node_comes_first_then_the_usual_places_then_path() {
         let path = std::env::join_paths([Path::new(if cfg!(windows) { r"C:\tools" } else { "/tools" }), Path::new("relative")]).unwrap();
@@ -390,6 +410,37 @@ mod tests {
             assert_eq!(&list[1..3], [PathBuf::from("/opt/homebrew/bin/node"), PathBuf::from("/usr/local/bin/node")]);
         }
         assert!(node_candidates(None, None, &[]).iter().all(|p| p.is_absolute()));
+    }
+
+    #[test]
+    fn windows_looks_for_node_exe_in_the_app_program_files_and_path() {
+        let res = PathBuf::from(r"C:\Program Files\J.A.S.S.I\resources");
+        let pf = [PathBuf::from(r"C:\Program Files"), PathBuf::from(r"C:\Program Files (x86)")];
+        // Quoted entries, empty ones, relative ones, forward slashes and network folders, as real PATHs have.
+        let path = OsStr::new(r#"C:\Windows\system32;"C:\Program Files\nodejs";relative\bin;; C:\Users\A B\AppData\Roaming\npm ;D:/tools;\\server\share\node"#);
+        let want: Vec<PathBuf> = [
+            res.join("node"),
+            pf[0].join("nodejs"),
+            pf[1].join("nodejs"),
+            PathBuf::from(r"C:\Windows\system32"),
+            PathBuf::from(r"C:\Program Files\nodejs"),
+            PathBuf::from(r"C:\Users\A B\AppData\Roaming\npm"),
+            PathBuf::from("D:/tools"),
+            PathBuf::from(r"\\server\share\node"),
+        ]
+        .iter()
+        .map(|d| d.join("node.exe"))
+        .collect();
+        assert_eq!(candidates(true, Some(&res), Some(path), &pf), want);
+        assert!(candidates(true, None, Some(OsStr::new("relative;.;bin")), &[]).is_empty());
+    }
+
+    #[test]
+    fn mac_looks_for_node_in_the_app_homebrew_and_path() {
+        let path = std::env::join_paths(["/Users/a b/.volta/bin", "relative"]).unwrap();
+        let list = candidates(false, Some(Path::new("/Applications/J.A.S.S.I.app/Contents/Resources/resources")), Some(&path), &[PathBuf::from("ignored")]);
+        let want: Vec<PathBuf> = ["/Applications/J.A.S.S.I.app/Contents/Resources/resources/node/node", "/opt/homebrew/bin/node", "/usr/local/bin/node", "/Users/a b/.volta/bin/node"].map(PathBuf::from).into();
+        assert_eq!(list, want);
     }
 
     #[test]
