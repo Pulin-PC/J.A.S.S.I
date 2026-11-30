@@ -889,6 +889,12 @@ pub fn chat_call(app: &str, to: &str, video: bool, cancel: &AtomicBool) -> Res<C
     if app != "whatsapp" {
         return Err("unsupported");
     }
+    // A call (or its "call ended" window) is already open: WhatsApp ignores a second press, so don't press at all.
+    if let Some(pid) = WHATSAPP_BUNDLES.iter().find_map(|b| running_pid(b)) {
+        if extra_windows(&Ax(unsafe { AXUIElementCreateApplication(pid) })) > 0 {
+            return Err("busy");
+        }
+    }
     let (app_el, win, chat) = match open_chat(to, cancel)? {
         Opened::Chat { app, win, chat } => (app, win, chat),
         Opened::Several(options) => return Ok(CallOut { chat: String::new(), calling: false, options }),
@@ -900,14 +906,26 @@ pub fn chat_call(app: &str, to: &str, video: bool, cancel: &AtomicBool) -> Res<C
         return Err("stale");
     }
     let name = chat_part(&win, "NavigationBar_HeaderViewButton").map(|h| text_of(&h, "AXDescription").replace(|c: char| matches!(c, '\u{200b}'..='\u{200f}'), "").trim().to_string()).unwrap_or(chat);
-    let windows = || children(&attr(app_el.0, "AXWindows")).len();
-    let before = windows();
+    // WhatsApp shows a call in a window of its own: that window appearing is the only proof the call started.
+    let rang = |ms| until(ms, cancel, || Some(()).filter(|_| extra_windows(&app_el) > 0));
     if !perform(&button, "AXPress") {
         return Err("not_clickable");
     }
-    // WhatsApp shows a call in a window of its own.
-    let calling = until(3000, cancel, || Some(()).filter(|_| windows() > before))?.is_some();
+    let mut calling = rang(2000)?.is_some();
+    if !calling && header(&win) == plain(&name) && extra_windows(&app_el) == 0 {
+        // The press didn't take (WhatsApp sometimes ignores it right after coming forward): one real click on the
+        // same button, still that chat's own, then wait again.
+        if let (Some(at), Some(size)) = (ax_value::<CGPoint>(&attr(button.0, "AXPosition"), kAXValueTypeCGPoint), ax_value::<CGSize>(&attr(button.0, "AXSize"), kAXValueTypeCGSize)) {
+            click(center([at.x as i32, at.y as i32, size.width as i32, size.height as i32])?)?;
+            calling = rang(2500)?.is_some();
+        }
+    }
     Ok(CallOut { chat: name, calling, options: Vec::new() })
+}
+
+/// WhatsApp's windows other than its main one (a call, or a call that just ended).
+fn extra_windows(app: &Ax) -> usize {
+    children(&attr(app.0, "AXWindows")).iter().filter(|w| text_of(w, "AXIdentifier") != "SceneWindow").count()
 }
 
 #[cfg(test)]
@@ -994,4 +1012,5 @@ mod chat_send_real {
         }
     }
 }
+
 
