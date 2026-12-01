@@ -52,6 +52,12 @@ Add a line here every time Pulin confirms something works.
   listening/working/talking, and loosens a little under the mouse. Apps, schedule, diary and money slide in from the
   left, the activity feed from the right. Code paths: `public/holo.js`, `public/holo.css`, and the layout in
   `public/index.html`. Don't redesign the body without asking Pulin: he went through several before approving this one.
+- **Live voice turn-taking and the bubble's mute and stop** (approved 2 Dec 2026, Mac/Windows 0.5.10, Android 0.5.10):
+  J.A.S.S.I never hears itself (the mic is shut while it works and talks, plus a short tail), stops listening the
+  moment you finish a sentence, and closes the call after 5 s of silence. The bubble shows mute and stop while awake,
+  an amber muted look, and the reply word by word in its caption. Code paths: `public/live.js`, the voice part of
+  `public/app.js` (`createLive` hooks, `onNative("bubble")`), `apps/desktop/src/bubble.rs`, `apps/desktop/ui/bubble.*`,
+  and on Android `Bubble.kt`, `BubbleViews.kt` (`ControlsView`), `BubbleGeometry.kt`, `Presence.kt`.
 
 ## 3. Other standing rules
 
