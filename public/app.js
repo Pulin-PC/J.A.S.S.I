@@ -1059,22 +1059,77 @@ onNative("stopped", () => { setMode("idle"); toast("Stopped", "I stopped working
 
 // ---- updates (Mac, Windows, Android apps): the app checks GitHub when it opens, every few hours, and when the
 // server hears about a release. "J.A.S.S.I x.y is ready" → Update: the app checks the download is genuine first.
-let updateToast = null;
+// The version shows in the top-left corner (under the name); clicking it checks for an update. While updating, one
+// card shows a progress bar (downloading → installing). After the app reopens it says whether the update took.
+let updateToast = null, updTo = "";
+const UPD = "jassi.update.pending";
+const updFailText = e => e === "signature" ? "The download didn't pass the safety check, so nothing was changed." : "Nothing was changed. Please try again later.";
+function updCard(title, body, pct) {   // pct: 0..100, or null for a moving bar
+  if (!updateToast || !updateToast.isConnected || !updateToast.classList.contains("upd")) {
+    updateToast?.remove();
+    updateToast = document.createElement("div");
+    updateToast.className = "toast upd";
+    updateToast.innerHTML = `<b></b><span></span><div class="upd-bar"><i></i></div><small></small>`;
+    $("#toasts").appendChild(updateToast);
+  }
+  updateToast.querySelector("b").textContent = title;
+  updateToast.querySelector("span").textContent = body;
+  const bar = updateToast.querySelector(".upd-bar");
+  bar.classList.toggle("busy", pct == null);
+  bar.querySelector("i").style.width = pct == null ? "" : Math.max(2, Math.min(100, pct)) + "%";
+  updateToast.querySelector("small").textContent = pct == null ? "" : Math.round(pct) + "%";
+}
+function updDone(title, body) { if (updateToast?.classList.contains("upd")) updateToast.remove(); updateToast = null; toast(title, body); }
 function offerUpdate(d) {
   if (!native?.updateInstall || !d?.version) return;
+  if (updateToast?.classList.contains("upd")) return;   // already updating
   updateToast?.remove();
   updateToast = toast(`J.A.S.S.I ${d.version} is ready`, " " + (String(d.notes || "").slice(0, 200) || "A newer version is out.") + " Your settings stay as they are.", "", { label: "Update", fn: async () => {
-    toast("Updating", "Getting the new version…");
+    updTo = String(d.version);
+    try { localStorage.setItem(UPD, JSON.stringify({ from: native.version || "", to: updTo, at: Date.now() })); } catch {}
+    updCard(`Updating to ${updTo}`, "Getting the new version…", 0);
     const r = await native.updateInstall().catch(() => null);
-    if (r && r.ok === false && r.error !== "busy") toast("Update didn't work", r.error === "signature" ? "The download didn't pass the safety check, so nothing was changed." : "Nothing was changed. Please try again later.");
+    if (r && r.ok === false && r.error !== "busy") { try { localStorage.removeItem(UPD); } catch {} updDone("Update didn't work", updFailText(r.error)); }
   } });
 }
 onNative("update", d => {
   if (d.state === "available") offerUpdate(d);
-  else if (d.state === "installing") toast("Installing the update", "J.A.S.S.I opens again in a moment.");
-  else if (d.state === "failed") toast("Update didn't work", d.error === "signature" ? "The download didn't pass the safety check, so nothing was changed." : "Nothing was changed. Please try again later.");
+  else if (d.state === "downloading") {
+    const pct = d.total > 0 ? (d.done / d.total) * 100 : null, mb = n => (n / 1048576).toFixed(1);
+    updCard(`Updating to ${d.version || updTo || "the new version"}`, d.total > 0 ? `Downloading ${mb(d.done)} of ${mb(d.total)} MB` : "Downloading…", pct);
+  }
+  else if (d.state === "installing") updCard("Installing the update", "J.A.S.S.I closes and opens again on its own in a moment. Your settings stay.", null);
+  else if (d.state === "failed") { try { localStorage.removeItem(UPD); } catch {} updDone("Update didn't work", updFailText(d.error)); }
 });
 if (native?.updateCheck) setTimeout(() => native.updateCheck().then(r => { if (r?.available) offerUpdate(r); }).catch(() => {}), 3000);
+
+// After an update the app reopens: say plainly whether it worked.
+(() => {
+  if (!native?.version) return;
+  let p = null; try { p = JSON.parse(localStorage.getItem(UPD) || "null"); localStorage.removeItem(UPD); } catch {}
+  if (!p?.to || Date.now() - (p.at || 0) > 60 * 60 * 1000) return;
+  const cmp = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+  setTimeout(() => cmp(native.version, p.to) >= 0
+    ? toast("Updated ✓", `J.A.S.S.I is now on version ${native.version}.`)
+    : toast("Update didn't finish", `Still on version ${native.version}. Click the version in the top-left corner to try again.`), 1500);
+})();
+
+// The version in the corner: the app's version, plus the build when a fast update (web pack) is running.
+(async () => {
+  const el = $("#app-ver"); if (!el) return;
+  let build = "";
+  try { const r = await fetch("/api/build"); if (r.ok) build = String((await r.json())?.build || ""); } catch {}
+  el.textContent = native?.version ? `v${native.version}${build ? " · " + build : ""}` : build ? `web · ${build}` : "web";
+  el.title = native?.updateCheck ? "Your J.A.S.S.I version. Click to check for an update." : "Your J.A.S.S.I version";
+  if (!native?.updateCheck) return;
+  el.classList.add("click");
+  el.onclick = async () => {
+    if (updateToast?.classList.contains("upd")) return;
+    const r = await native.updateCheck().catch(() => null);
+    if (r?.available) offerUpdate(r);
+    else toast("You're up to date", `J.A.S.S.I ${native.version} is the newest version.`);
+  };
+})();
 
 function ready() {
   isReady = true;

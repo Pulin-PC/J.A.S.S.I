@@ -7,6 +7,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// A fast update (web pack, apps/desktop/src/web.rs) runs from web/<seq>/app, next to its manifest.json: "0.5.4+abc1234" → "abc1234".
+const packBuild = () => { try { const v = String(JSON.parse(fs.readFileSync(path.join(ROOT, "..", "manifest.json"), "utf8")).version || ""); return /\+([0-9a-f]{4,12})$/.exec(v)?.[1] || ""; } catch { return ""; } };
 // Tiny .env loader. Settings and keys for this computer: next to the code when run from source, and in the
 // data folder when run inside the installed app (whose code folder is read-only and the same for everyone).
 for (const file of [path.join(ROOT, ".env"), ...(process.env.JASSI_DATA ? [path.join(process.env.JASSI_DATA, ".env")] : [])]) {
@@ -157,6 +159,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/account/signout" && req.method === "POST") { await account.signOut(); return json(200, accountInfo()); }
     if (url.pathname === "/api/events/poll") return send(await eventsPoll(url.searchParams));
+    if (url.pathname === "/api/build") return json(200, { build: packBuild() });   // the fast-update build running, shown in the corner
     if (url.pathname === "/api/transcribe" && req.method === "POST") {   // WAV in, words out
       if (!voice) return json(501, { ok: false, error: "unsupported" });
       const audio = await readBytes(req, 3e6);
