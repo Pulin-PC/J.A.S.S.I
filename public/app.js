@@ -1056,7 +1056,7 @@ async function ensurePaired() {
   if (known) {
     await new Promise(r => setTimeout(r, 4000));
     const st = await fetch("/api/state", { headers: hereHeaders() }).then(r => r.json()).catch(() => null);
-    if (online(st?.devices)) return;
+    if (online(st?.devices)) return keepScan(have);
   }
   const names = { android: "Android phone", macos: "Mac", windows: "Windows PC" };
   // Pairing again keeps this device's id (server/device.js): only the token is new.
