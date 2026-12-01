@@ -19,6 +19,7 @@ import { decide } from "./guard.js";
 import { withDevice, hereDevice, herePlatform, hereScope, hereCan, platformOf } from "./device.js";
 import { findClaude, claudeCommand } from "../brain/claude_bin.js";
 import { allowed, isMoney, cleanGrants } from "./jobperm.js";
+import { localTool } from "./local.js";
 
 export const MODELS = [
   { id: "claude-haiku-5-5", name: "Haiku 5.5", note: "fastest" },
@@ -267,8 +268,12 @@ export function makeJobs({ dir, origin = "", runner = claudeRunner, verify = cla
   // Called in place of rt.approvals.request for every "needs your OK" raised inside a job. `card` is the normal
   // approval card (spoken, answered by voice or tap). No answer in time is not a no: the job waits, the user is
   // told on their devices, and it carries on when they answer, however much later.
+  // One yes is enough for the rest of this job when asking again would only repeat the same question: an app on
+  // this computer running its own scripts (Word saving its own document, step after step). A message to a person,
+  // a tap on a screen and anything with money still ask every time.
+  const lasting = (req, kind) => (kind === "commit" && String(req.tool || "").includes("/") ? { tool: req.tool, why: "you already said yes to this app in this job" } : null);
   async function ask(c, req, card, { money = false } = {}) {
-    const job = c.job, tool = byName[req.tool];
+    const job = c.job, tool = byName[req.tool] || localTool(req.tool);   // (an app connected on this computer: "microsoftword/run")
     let kind = tool?.kind || ""; try { if (tool?.kindFor) kind = tool.kindFor(req.args || {}); } catch {}
     money ||= isMoney({ kind, level: req.level });
     if (!money) {
@@ -279,13 +284,14 @@ export function makeJobs({ dir, origin = "", runner = claudeRunner, verify = cla
         return true;
       }
     }
-    const item = job.ask = { tool: req.tool, title: cut(req.title, 160), detail: cut(req.detail, 600), to: cut(req.args?.to, 120), money, at: Date.now(), waiting: false, card: "", said: null };
+    const keep = money ? null : lasting(req, kind);
+    const item = job.ask = { tool: req.tool, title: cut(req.title, 160), detail: cut(req.detail, 600), to: cut(req.args?.to, 120), money, keep, at: Date.now(), waiting: false, card: "", said: null };
     note(job, "ask", `Needs your OK: ${item.title}`, { title: money ? "Payment needs your OK" : "Needs your OK", body: `${job.title}: ${item.title}` });
     const wait = cardMs ?? (req.edit ? 300000 : 60000), t0 = Date.now();
     const yes = await card({ ...req, onId: id => { item.card = id; req.onId?.(id); } });
     if (job.ask !== item) return false;   // the job was stopped meanwhile
     item.card = "";
-    if (yes) { job.ask = null; note(job, "ok", `You said yes: ${item.title}`); return true; }
+    if (yes) { job.ask = null; if (keep) job.grants.push(keep); note(job, "ok", `You said yes: ${item.title}`); return true; }
     if (item.said === null && Date.now() - t0 >= wait - 500) {
       item.waiting = true; c.paused = item;
       note(job, "wait", `Waiting for your OK: ${item.title}`);
@@ -304,7 +310,7 @@ export function makeJobs({ dir, origin = "", runner = claudeRunner, verify = cla
     if (from && !job.from.device && !from.device && from.page) job.from.page = from.page;   // a browser page reloads under a new id
     if (item.card) { item.said = !!yes; rt.approvals.answer(item.card, !!yes, yes ? "approved" : "declined"); return { ok: true, say: yes ? "Okay, going ahead." : "Okay, I won't do that." }; }
     job.ask = null;
-    if (yes && !item.money) job.grants.push({ tool: item.tool, ...(item.to ? { to: item.to } : {}), once: true, why: "you said yes" });
+    if (yes && !item.money) job.grants.push(item.keep || { tool: item.tool, ...(item.to ? { to: item.to } : {}), once: true, why: "you said yes" });
     note(job, yes ? "ok" : "no", `${yes ? "You said yes" : "You said no"}: ${item.title}`);
     resume(job, yes ? (item.money ? `The user is back and wants to go ahead with: ${item.title}. Call the tool again now: they will confirm the payment on screen.` : `The user said yes to: ${item.title}. Do it now, then carry on with the rest of the job.`)
       : `The user said no to: ${item.title}. Don't do it and don't try another way. Carry on with whatever is left, or finish and say what was left undone.`);

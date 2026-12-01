@@ -154,6 +154,28 @@ test("a yes on the card lets the step run; answering from the Jobs screen closes
   assert.equal(asked.length, 1);
 });
 
+test("an app's own scripts ask once per job, not once per script; a message to a person still asks every time", async () => {
+  const { J, runs, asked, tool } = fresh({ answer: true });
+  rt.state.local = { "com.microsoft.Word": { id: "com.microsoft.Word", name: "Microsoft Word", kind: "script", ns: "microsoftword", on: true, platform: "macos",
+    tools: [{ name: "run", kind: "self", description: "", inputSchema: { type: "object" } }] } };
+  await call("start_job", { task: "Write an essay in Word and save it" }, { origin: "you" });
+  const job = J.list()[0];
+  await tool(runs[0], "microsoftword/run", { code: "app.documents[0].save()" });
+  assert.equal(asked.length, 1, "the first script that saves asks");
+  assert.match(asked[0].title, /Microsoft Word: run a script that saves, closes or deletes something/);
+  await tool(runs[0], "microsoftword/run", { code: "app.documents[0].close()" });
+  await tool(runs[0], "microsoftword/run", { code: "app.documents[0].save({ in: 'x' })" });
+  assert.equal(asked.length, 1, "the same app, the same job: not asked again");
+  assert.ok(job.log.some(l => /no need to ask, you already said yes to this app in this job/.test(l.text)));
+  await tool(runs[0], "chase_unpaid");
+  await tool(runs[0], "chase_unpaid");
+  assert.equal(asked.length, 3, "sending to people asks each time");
+  // another job starts clean
+  await call("start_job", { task: "Another Word job" }, { origin: "you" });
+  await tool(runs[1], "microsoftword/run", { code: "app.documents[0].save()" });
+  assert.equal(asked.length, 4, "a new job asks again");
+});
+
 test("the worker's plan and notes show on the job; stopping a job stops its worker", async () => {
   const { J, runs, tool } = fresh();
   await call("start_job", { task: "Research something long" }, { origin: "you" });

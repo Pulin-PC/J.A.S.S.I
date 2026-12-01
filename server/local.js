@@ -149,7 +149,7 @@ export function localTool(full) {
     name: full, app: "local", untrusted, kindFor: a => kindOf(e, tool, a), kind: tool.kind,
     title: a => {
       if (e.kind === "blender" && tool.name === "run_python") return `Blender: run a script${COMMIT_PY.test(String(a.code || "")) ? " that saves or opens a file" : ""}`;
-      if (e.kind === "script" && tool.name === "run") return `${e.name}: run a script`;
+      if (e.kind === "script" && tool.name === "run") return `${e.name}: run a script${COMMIT_JS.test(String(a.code || "")) ? " that saves, closes or deletes something" : ""}`;
       return `${e.name}: ${tool.name.replace(/[_-]+/g, " ")}`;
     },
     detail: a => a.code ? cut(a.code, 600) : Object.entries(a).map(([k, v]) => `${k}: ${cut(typeof v === "string" ? v : JSON.stringify(v), 160)}`).join("\n"),

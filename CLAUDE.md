@@ -58,6 +58,12 @@ Add a line here every time Pulin confirms something works.
   an amber muted look, and the reply word by word in its caption. Code paths: `public/live.js`, the voice part of
   `public/app.js` (`createLive` hooks, `onNative("bubble")`), `apps/desktop/src/bubble.rs`, `apps/desktop/ui/bubble.*`,
   and on Android `Bubble.kt`, `BubbleViews.kt` (`ControlsView`), `BubbleGeometry.kt`, `Presence.kt`.
+  Changed on Pulin's request, 2 Dec 2026 (being tested by him, not yet approved): **you can talk over J.A.S.S.I to
+  stop it.** While it talks the mic now stays open (while it works in silence it is shut as before), and
+  `overheard()` in `public/live.js` decides what counts as you. The rule above all: it must never stop because of its
+  own voice, so a call starts strict (only "Jassi stop", "stop it", "hold on"… cut in) and plain speech cuts in only
+  after the mic has heard nothing for 4 s of J.A.S.S.I talking. Don't loosen those rules without asking Pulin.
+  Switch: `localStorage["jassi.cutin"] = "off"` gives the old behaviour.
 
 ## 3. Other standing rules
 

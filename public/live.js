@@ -6,6 +6,9 @@
 // J.A.S.S.I works and talks, plus a short tail, so J.A.S.S.I never hears itself. Then it opens for a follow-up
 // (no "Jassi" needed); 5 s with nobody talking and nothing running closes the call. Because the mic is shut while
 // J.A.S.S.I talks, you can't cut in by voice: tap the orb (or press Esc) and it stops and listens.
+// Cutting in by voice (added 2 Dec 2026, see "talking over J.A.S.S.I" below): while J.A.S.S.I TALKS the mic now
+// stays open, but nothing heard then is ever taken as a request unless it is unmistakably you. While it WORKS in
+// silence the mic is shut exactly as before.
 // Both connections go straight from this page to ElevenLabs with one-use passes from this computer
 // (/api/voice-agent/listen and /say): the key never reaches the page. Same in the Mac/Windows windows, the
 // Android app (passes come through the phone link, public/relay.js) and a browser.
@@ -16,6 +19,21 @@ export const TAIL_MS = 400;          // after J.A.S.S.I's last sound the mic sta
 export const ECHO_MS = 4000;         // for this long after J.A.S.S.I talked, a line made of its own last words is dropped
 export const MUTE_MAX_MS = 120000;   // muted and forgotten for this long: the call closes
 const TURN_MS = 2000;                // a sentence Scribe never finished stops holding a reply back after this long
+// Talking over J.A.S.S.I. The one rule that outranks everything: J.A.S.S.I must never stop because of its own voice.
+// So every call starts by assuming the speakers CAN be heard by the mic ("leak"), and then only a clear stop phrase
+// cuts in. Only after J.A.S.S.I has talked for CLEAN_MS with the mic hearing nothing at all (headphones, or echo
+// cancelling that works) does plain speech cut in too, and one word of its own voice coming back ends that for the call.
+export const STEADY_MS = 250;        // what cuts in has to be heard twice, this far apart (a flicker of a guess is not you)
+export const CLEAN_MS = 4000;        // this much of J.A.S.S.I talking with nothing heard: its voice doesn't reach the mic
+export const TAINT_MS = 3000;        // a line that began under J.A.S.S.I's voice is dropped for at most this long after it
+const STOP2 = new Set(["jassi stop", "stop jassi", "stop stop", "stop it", "stop talking", "okay stop", "ok stop", "hold on", "wait wait", "be quiet", "shut up", "that's enough", "thats enough"]);
+const STOP1 = new Set(["stop", "wait", "enough", "quiet", "pause"]);
+const STOP_KEY = new Set(["stop", "hold", "wait", "quiet", "shut", "enough", "pause"]);   // if J.A.S.S.I is saying one of these, that phrase can't cut in
+// Words everybody says all the time: hearing one says nothing about whose voice it is.
+const COMMON = new Set("i you he she we they it me my your our the a an and or but so to of in on at for with as is am are was be do did can will would that this there here not have has had just yes okay ok".split(" "));
+// Words a speech engine may write for sounds J.A.S.S.I makes without them being in its text (a price, a link read out).
+const FILLER = new Set(("a an the and of to in on is it uh um oh ah hmm rupees rupee percent point dot com www http https colon slash dash hyphen underscore " +
+  "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand lakh crore").split(" "));
 // Listening: Scribe's realtime model, and the turn ends after this much silence (short: snappy, like a person).
 // English first: Hindi words come out in English letters, never Devanagari; people's names are given as key terms.
 export const EARS = { modelId: "scribe_v2_realtime", vadSilenceThresholdSecs: 0.7, languageCode: "en" };
@@ -127,7 +145,9 @@ const bare = x => String(x || "").toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " 
  * onMode("connecting"|"listening"|"busy"|"muted"|"idle") · onEnd(why) · onError(title, body, code) ·
  * busy() -> true while J.A.S.S.I is working, talking or waiting for your OK (the call stays open) ·
  * hold() -> true while J.A.S.S.I is working or talking (the mic stays shut; not while it waits for your yes) ·
- * patience() -> ms to wait for you when J.A.S.S.I has just asked something (0: the usual 5 s)
+ * patience() -> ms to wait for you when J.A.S.S.I has just asked something (0: the usual 5 s) ·
+ * talking() -> true while J.A.S.S.I is saying something · cutIn() -> false switches cutting in by voice off ·
+ * onCutIn("stop"|"talk", text) -> you talked over J.A.S.S.I: stop its voice now (without this hook nothing cuts in)
  */
 export function createLive(hooks) {
   const mouth = createMouth(hooks.post);
@@ -139,16 +159,88 @@ export function createLive(hooks) {
   let turnOpen = false;             // you are mid-sentence: words heard, the line not finished yet
   let waiting = null;               // a reply held back until you finish your sentence
   let spoken = "";                  // what J.A.S.S.I said last, as bare words
+  let mine = new Set();             // the words of its last two replies (anything like them is its own voice)
+  let said = "  ";                  // those two replies as " word word word ", to spot its words coming back in order
+  let leak = true;                  // assume J.A.S.S.I's voice reaches the mic until this call proves it doesn't
+  let leakSeen = false;             // its own words did come back in this call: stays strict to the end
+  let cleanMs = 0;                  // how long it has talked in this call with nothing heard at all
+  let wasTalking = false, echoed = false, lastTick = 0;   // (echoed: something was heard under this reply)
+  let tainted = 0;                  // until when the line Scribe is on may hold J.A.S.S.I's own voice: dropped
+  let cand = null, over = null;     // what may be you cutting in ({ key, at }); your clean words under the reply's end
   setTimeout(() => { loadSdk().catch(() => {}); }, 2500);
 
   const working = () => mouth.speaking || !!hooks.hold?.();
+  // J.A.S.S.I is talking and you may cut in (hooks.cutIn() false: the old way, the mic is simply shut while it talks).
+  const talking = () => mouth.speaking || !!hooks.talking?.();
+  const watching = () => talking() && hooks.cutIn?.() !== false && !!hooks.onCutIn;
   // Is the mic shut? Never mid-sentence (J.A.S.S.I acts on clear commands while you are still talking, and you
   // keep the floor); otherwise while J.A.S.S.I works or talks, and for a short tail after its last sound.
   function deaf(now = Date.now()) {
     if (muted) return true;
     if (turnOpen) return false;
     if (working()) lastBusy = now;
+    if (watching()) return false;   // talking: the mic stays open so you can cut in (overheard() decides what counts)
     return now - lastBusy < TAIL_MS + mouth.lag;
+  }
+  // ---- talking over J.A.S.S.I
+  const wordsOf = text => bare(text).split(" ").filter(Boolean);
+  // Is this word one J.A.S.S.I is saying? The same word, or the same start of a longer one ("perfume", "perfumes").
+  function isMine(w) {
+    if (mine.has(w)) return true;
+    if (w.length >= 4) for (const m of mine) if (m.length >= 4 && (m.startsWith(w.slice(0, 4)) || w.startsWith(m.slice(0, 4)))) return true;
+    return false;
+  }
+  const weak = w => w.length < 2 || COMMON.has(w) || FILLER.has(w) || /^\d/.test(w);   // says nothing about who is talking
+  // Something was heard while J.A.S.S.I talks (or in the line that began under its voice). It is never passed on as
+  // it is. It cuts in only when it is unmistakably you, heard twice STEADY_MS apart (or as a finished line):
+  //   - a stop phrase ("Jassi stop", "stop it", "hold on"…), unless J.A.S.S.I is saying that very word itself; or
+  //   - once this call has proved its voice doesn't reach the mic: a line that opens with two words of your own
+  //     and holds next to nothing of what J.A.S.S.I is saying.
+  function overheard(text, final, now) {
+    const words = wordsOf(text), live = talking();
+    if (live) { echoed = true; cleanMs = 0; }
+    const strong = words.filter(w => !weak(w));
+    const back = strong.filter(isMine).length;                                    // its own real words, heard back
+    const run = words.some((w, i) => i && (!weak(w) || !weak(words[i - 1])) && said.includes(` ${words[i - 1]} ${w} `));   // two in a row, in its order
+    if (run || back >= 2) { leak = true; leakSeen = true; }                      // its voice reaches the mic: strict to the end of the call
+    const last = words.slice(-6);
+    let stop = "";
+    for (let i = 0; i < last.length - 1 && !stop; i++) if (STOP2.has(last[i] + " " + last[i + 1])) stop = last[i] + " " + last[i + 1];
+    if (!stop && !leak && words.length === 1 && STOP1.has(words[0])) stop = words[0];
+    if (stop && stop.split(" ").some(w => STOP_KEY.has(w) && isMine(w))) stop = "";   // J.A.S.S.I is saying "stop" or "wait" itself right now
+    const head = words.slice(0, 5);
+    const talk = !stop && !leak && !run && words.length <= 14 && head.filter(w => !weak(w) && !isMine(w) || w === "no").length >= 2
+      && !head.some(w => !weak(w) && isMine(w)) && back * 3 <= words.length;
+    const key = stop ? "stop" : talk ? "talk" : "";
+    if (!live) {                                   // J.A.S.S.I has finished: this is the end of the line that ran under its voice
+      if (final) { tainted = 0; cand = null; }
+      return;
+    }
+    over = talk ? text : null;                     // your clean words, in case its reply ends before they are steady
+    if (!key) { cand = null; return; }
+    if (!final && !(cand && cand.key === key && now - cand.at >= STEADY_MS)) { if (cand?.key !== key) cand = { key, at: now }; return; }
+    // It is you. J.A.S.S.I stops at once.
+    cand = null; over = null; lastHeard = now;
+    hooks.onCutIn(key, text);
+    if (stop) {                                    // nothing to pass on; the line (it may hold J.A.S.S.I's voice too) is dropped
+      tainted = final ? 0 : now + TAINT_MS;
+      if (!final) try { conn.commit?.(); } catch {}
+    } else if (final) { lastBusy = now; hooks.onFinal?.(text); }
+    else { turnOpen = true; hooks.onPartial?.(text); }   // your sentence goes on as a normal turn
+    sync(now);
+  }
+  // Each tick: has J.A.S.S.I's voice been proved not to reach the mic, and did its reply just end?
+  function watch(now) {
+    const live = talking(), dt = lastTick ? Math.min(250, now - lastTick) : 0;
+    lastTick = now;
+    if (live && watching() && !leakSeen && !echoed) { cleanMs += dt; if (cleanMs >= CLEAN_MS) leak = false; }
+    if (wasTalking && !live) {                     // the reply is over
+      if (echoed && over && !leak) { turnOpen = true; lastHeard = now; hooks.onPartial?.(over); }   // you began under its last words: yours
+      else if (echoed) { tainted = now + TAINT_MS; try { conn.commit?.(); } catch {} }               // close the line its voice was in, and drop it
+      echoed = false; cand = null; over = null;
+    }
+    wasTalking = live;
+    if (tainted && now > tainted) tainted = 0;
   }
   // A line made of J.A.S.S.I's own last words, right after it talked (a far, slow speaker): never yours.
   function own(text, now) {
@@ -165,14 +257,16 @@ export function createLive(hooks) {
       try { off ? conn.mute() : conn.unmute(); } catch { done = !off; }   // the mic isn't up yet: it starts open, a mute is tried again
       if (done) { shut = off; if (!off) lastHeard = now; }                // open again: a fresh 5 s to say something
     }
-    const m = muted ? "muted" : off ? "busy" : "listening";
+    const m = muted ? "muted" : off || (watching() && !turnOpen) ? "busy" : "listening";   // (talking with the mic open for a cut-in still shows as busy)
     if (m !== mode) { mode = m; hooks.onMode?.(m); }
   }
   const speakNow = w => mouth.say(w.text, w.cb);
   function closeTurn() { turnOpen = false; const w = waiting; waiting = null; if (w) speakNow(w); }
   function heard(m, final) {
     const text = String(m?.text || "").trim(), now = Date.now();
-    if (!conn || !text || deaf(now) || own(text, now)) return;   // nothing said, the mic was shut, or J.A.S.S.I's own words
+    if (!conn || !text) return;
+    if (!muted && !turnOpen && (watching() || tainted)) return overheard(text, final, now);   // under J.A.S.S.I's voice: only a clear cut-in counts
+    if (deaf(now) || own(text, now)) return;   // nothing said, the mic was shut, or J.A.S.S.I's own words
     lastHeard = now;
     if (!final) { turnOpen = true; hooks.onPartial?.(text); return; }
     turnOpen = false; lastBusy = now;   // you've finished: the mic shuts at once, and opens again when J.A.S.S.I has answered
@@ -183,6 +277,7 @@ export function createLive(hooks) {
   function tick() {
     if (!conn) return;
     const now = Date.now();
+    watch(now);
     if (turnOpen && now - lastHeard > TURN_MS) closeTurn();
     sync(now);
     if (muted) { if (now - mutedAt > MUTE_MAX_MS) end("quiet"); return; }
@@ -224,6 +319,7 @@ export function createLive(hooks) {
       return false;
     }
     connecting = false; lastHeard = Date.now(); shut = null; muted = false; turnOpen = false;
+    leak = true; leakSeen = false; cleanMs = 0; wasTalking = false; echoed = false; lastTick = 0; tainted = 0; cand = null; over = null;
     sync();
     clearInterval(quiet);
     quiet = setInterval(tick, 100);
@@ -262,7 +358,10 @@ export function createLive(hooks) {
     // J.A.S.S.I's voice, in or out of a call. -> calls onEnd("done" | "cut" | "failed")
     // Mid-sentence (you are still talking) the reply waits for the end of your sentence: J.A.S.S.I never talks over you.
     say(text, cb) {
-      lastHeard = Date.now(); spoken = bare(text);
+      lastHeard = Date.now();
+      mine = new Set([...wordsOf(spoken), ...wordsOf(text)]);   // this reply and the one before it
+      said = ` ${spoken} | ${bare(text)} `;
+      spoken = bare(text);
       const w = { text, cb: { ...cb, onEnd: how => { lastHeard = Date.now(); cb?.onEnd?.(how); } } };
       const old = waiting; waiting = null; old?.cb.onEnd?.("cut");
       if (conn && turnOpen) { waiting = w; return; }

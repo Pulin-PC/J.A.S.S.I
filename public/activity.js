@@ -40,20 +40,20 @@ if (document.readyState === "loading") document.addEventListener("DOMContentLoad
 // ---------------------------------------------------------------- the request being worked on
 let run = null;        // { id, text, n, steps: Map(i -> step), done, seen, acked, spoke, doneAt }
 let known = null;      // the newest request id the server has told us about (null: not asked yet)
-let timer = 0, busy = false;
+let timer = 0, busy = false, slow = 0;   // slow: polls in a row with nothing live (or no answer): ask less often
 
 const working = () => has("thinking") || (!!run && !run.done);
 function schedule(now = false) {
   if (timer || busy || !working()) return;
-  timer = setTimeout(poll, now ? 0 : POLL);
+  timer = setTimeout(poll, now ? 0 : Math.min(3000, POLL * 2 ** Math.min(slow, 4)));
 }
 async function poll() {
   timer = 0; busy = true;
   try {
     const q = run && !run.done ? `?run=${encodeURIComponent(run.id)}&after=${run.n}` : "";
     const r = await fetch("/api/activity" + q, { cache: "no-store", headers: hereHeaders() });
-    if (r.ok) take(await r.json());
-  } catch {}
+    if (r.ok) { take(await r.json()); slow = run && !run.done ? 0 : slow + 1; } else slow++;
+  } catch { slow = 4; }
   busy = false;
   schedule();
 }
@@ -286,9 +286,11 @@ function stop(over = false) {
 }
 
 // ---------------------------------------------------------------- follow J.A.S.S.I's modes (read only)
+let wasThinking = false;
 new MutationObserver(() => {
   if (has("speaking")) { if (run) run.spoke = true; hushClip(); }
-  if (has("thinking")) schedule(true);
+  if (has("thinking") && !wasThinking) { slow = 0; schedule(true); }
+  wasThinking = has("thinking");
 }).observe(body, { attributes: true, attributeFilter: ["class"] });
 setInterval(() => { if (run && !run.done) ack(); }, 400);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { schedule(true); if (run) draw(); } });

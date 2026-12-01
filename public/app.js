@@ -48,7 +48,7 @@ function spoke(how) {
   const s = saying;
   if (!s) return;
   saying = null;
-  trace("speech_end", { how, ms: Math.round(performance.now() - s.t0), chars: s.text.length, heard_chars: how === "done" ? s.text.length : s.char, voice: s.voice });
+  trace("speech_end", { how, ms: Math.round(performance.now() - s.t0), chars: s.text.length, heard_chars: how === "done" ? s.text.length : s.char, voice: s.voice, ...(s.by ? { by: s.by } : {}) });
 }
 // Stop talking. "cut" means you stopped it (you started talking, tapped, or said stop); "replaced" means J.A.S.S.I said something new.
 function hush(how = "cut") { spoke(how); live.stopSaying(); const a = sayAudio; sayAudio = null; try { a?.pause(); } catch {} }
@@ -116,6 +116,15 @@ const live = createLive({
   // The mic stays shut while J.A.S.S.I works or talks. Waiting for your yes is "thinking" on purpose: the mic is open then.
   hold: () => !!saying || speakingNow() || (!pendingOk && document.body.classList.contains("thinking")),
   patience: () => (wantsText() ? 15000 : 0),   // "What should I say to Aditi?": longer to answer than the usual 5 s
+  // Talking over J.A.S.S.I (public/live.js decides what counts as you; it never stops for its own voice).
+  talking: () => !!saying || speakingNow(),
+  cutIn: () => LS.get("jassi.cutin") !== "off",
+  onCutIn(how, text) {
+    if (saying) saying.by = `voice ${how}: ${String(text || "").slice(-80)}`;   // in the log, to check it was really you
+    hush();
+    setMode("listening");
+    bubble({ state: "listening" });
+  },
   onPartial(text) {
     setMode("listening");
     bubble({ text, who: "you" });
