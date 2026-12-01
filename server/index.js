@@ -30,6 +30,7 @@ const { tokenOk, bearer } = await import("./brain.js");
 const { DATA } = await import("./store.js");
 (await import("./vault.js")).attach();   // diary entries also become linked People/App notes (Obsidian vault)
 rt.memoryRoute = (await import("./memory.js")).memoryRoute;   // the Memory screen's data: /api/memory/…
+const jobs = (await import("./jobs.js")).attach({ dir: path.join(DATA, "jobs") });   // background jobs and the Jobs screen: /api/jobs… (server/jobs.js)
 
 const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -83,6 +84,7 @@ const relayApi = async (method, pathname, body, headers, query) => {
   if (pathname === "/api/access" && method === "GET") return out(await access.list());
   if (pathname === "/api/access/decide" && method === "POST") { let b = {}; try { b = JSON.parse(body || "{}"); } catch {} return out(await access.decide(b.user_id, b.approve === true)); }
   if (method === "POST" && isVoiceRoute(pathname)) return out(await voiceRoute(pathname, body));   // J.A.S.S.I's voice on the phone
+  if (pathname.startsWith("/api/jobs") && pathname !== "/api/jobs/mcp") { const r = await jobs.route(method, pathname, body, headers, query); if (r) return r; }   // the Jobs screen on the phone
   return api(method, pathname, body, headers, query);
 };
 relay = makeRelay({ account, api: relayApi, log: m => console.log("  [relay]", m),
@@ -190,6 +192,7 @@ const server = http.createServer(async (req, res) => {
     }
     // Native apps ask for a ticket before opening the browser; on your own computer there is nobody else to tell apart.
     if (url.pathname === "/api/auth/ticket") return json(200, { ticket: "local" });
+    if (url.pathname.startsWith("/api/jobs")) { const r = await jobs.route(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams); if (r) return send(r); }
     if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/auth/mcp/callback") {
       const r = await api(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams);
       if (r) { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); return res.end(r.body); }
@@ -219,10 +222,19 @@ server.listen(PORT, HOST, () => {
   if (account.signedIn) { relay.start(); access.start(); logSync.start(); }
   if (process.env.JASSI_BRAIN === "off") return console.log("  Brain                 →  off (JASSI_BRAIN=off)\n");
   console.log("  Brain                 →  starting Claude Code…\n");
-  // Same idea as the JARVIS dashboard: one warm Claude Code process is the brain.
-  const child = spawn(process.execPath, [path.join(ROOT, "brain", "bridge.js")], {
-    env: { ...process.env, JASSI_URL: local, JASSI_BRAIN_TOKEN: rt.brainToken }, stdio: ["ignore", "inherit", "inherit"],
-  });
+  // Same idea as the JARVIS dashboard: one warm Claude Code process is the brain. The model and effort picked under
+  // Jobs → Brain settings only take hold when it starts, so a change starts it again (rt.restartBrain). With nothing
+  // picked, it starts exactly as before.
+  let child = null;
+  const startBrain = () => {
+    const b = rt.state.settings?.brain || {};
+    rt.brainLaunch = { model: b.model || process.env.JASSI_CLAUDE_MODEL || "claude-haiku-5-5", effort: b.effort || process.env.JASSI_CLAUDE_EFFORT || "medium" };
+    child = spawn(process.execPath, [path.join(ROOT, "brain", "bridge.js")], {
+      env: { ...process.env, JASSI_URL: local, JASSI_BRAIN_TOKEN: rt.brainToken, ...(b.model ? { JASSI_CLAUDE_MODEL: b.model } : {}), ...(b.effort ? { JASSI_CLAUDE_EFFORT: b.effort } : {}) }, stdio: ["ignore", "inherit", "inherit"],
+    });
+  };
+  startBrain();
+  rt.restartBrain = () => { try { child.kill(); } catch {} startBrain(); };
   const stop = () => { try { child.kill(); } catch {} process.exit(0); };
   process.on("SIGINT", stop); process.on("SIGTERM", stop);
 });
