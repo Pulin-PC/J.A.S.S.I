@@ -40,8 +40,8 @@ const sfx = { fire: () => beep([1320, 1760], .05), ok: () => beep([880, 1320], .
 
 // ================================================================ talk back: J.A.S.S.I's ElevenLabs voice
 // Every spoken reply is ElevenLabs streaming text-to-speech (public/live.js): it starts on the first chunk. If the
-// stream can't start, the whole clip comes through this computer instead (/api/speak). In a call the mic stays open,
-// and talking over J.A.S.S.I cuts it off.
+// stream can't start, the whole clip comes through this computer instead (/api/speak). In a call the mic is shut
+// while J.A.S.S.I talks (it never hears itself): tap the orb or press Esc to stop it and talk.
 // What J.A.S.S.I is saying right now, for the event log: how it ended, and how much of it you heard first.
 let saying = null, sayAudio = null;
 function spoke(how) {
@@ -52,8 +52,20 @@ function spoke(how) {
 }
 // Stop talking. "cut" means you stopped it (you started talking, tapped, or said stop); "replaced" means J.A.S.S.I said something new.
 function hush(how = "cut") { spoke(how); live.stopSaying(); const a = sayAudio; sayAudio = null; try { a?.pause(); } catch {} }
-const afterTalk = () => { if (document.body.classList.contains("speaking")) setMode(live.active ? "listening" : "idle"); talkDone(); };
+const afterTalk = () => {
+  if (document.body.classList.contains("speaking")) setMode(live.active ? "listening" : "idle");
+  if (live.muted) showMuted(); else if (!live.active) bubble({ state: "sleep" });   // in a call, the orb follows the mic (live.onMode)
+  talkDone();
+};
+// The caption beside the bubble while J.A.S.S.I talks: the words spoken so far, newest in view.
+function saidSoFar(text, chars) {
+  const cut = chars >= text.length ? text.length : text.lastIndexOf(" ", chars);
+  let s = text.slice(0, Math.max(0, cut)).trim();
+  if (s.length > 84) { s = s.slice(-84); s = "…" + s.slice(s.indexOf(" ") + 1); }
+  return s;
+}
 function speak(text) {
+  if (!talkBack && text && live.active) bubble({ text, who: "jassi" });   // talk back is off: the reply still shows beside the bubble
   if (!talkBack || !text) return void talkDone();
   const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi").slice(0, 600);
   hush("replaced");
@@ -62,6 +74,12 @@ function speak(text) {
   trace("said", { text: clean, voice: "elevenlabs", after_heard_ms: cur?.tEnd ? Math.round(performance.now() - cur.tEnd) : null });
   live.say(clean, {
     onStart() { if (saying === mine) mine.t0 = performance.now(); setMode("speaking"); bubble({ state: "speaking" }); },
+    onWords(chars) {
+      if (saying !== mine) return;
+      mine.char = chars;
+      const line = saidSoFar(clean, chars);
+      if (line && line !== mine.shown) bubble({ text: mine.shown = line, who: "jassi" });
+    },
     onEnd(how) {
       if (how === "failed" && saying === mine) return void speakClip(clean, mine);
       if (saying === mine) spoke(how);
@@ -85,33 +103,34 @@ async function speakClip(clean, mine) {
 
 // The conversation (public/live.js): the mic button, Space, the bubble and "Jassi" open it. Scribe's words go into
 // the same engine as before (public/app.js Utterance): clear commands fire mid-sentence, the rest goes to the brain.
-const wordCount = t => String(t || "").trim().split(/\s+/).filter(Boolean).length;
 function liveUtterance() {
   if (!cur || cur.ended || cur.source !== "live") { seenWords.clear(); cur = new Utterance("live"); }
   return cur;
 }
+const speakingNow = () => document.body.classList.contains("speaking");
+const showMuted = () => { $("#state").textContent = "Muted"; bubble({ state: "muted" }); };
 const live = createLive({
   post,
   keyterms: () => (S?.contacts || []).flatMap(c => [c.name, ...(c.aliases || [])]).filter(n => n && n.length < 40),   // names Scribe should spell right
-  busy: () => !!pendingOk || document.body.classList.contains("thinking") || document.body.classList.contains("speaking"),
+  busy: () => !!pendingOk || document.body.classList.contains("thinking") || speakingNow(),
+  // The mic stays shut while J.A.S.S.I works or talks. Waiting for your yes is "thinking" on purpose: the mic is open then.
+  hold: () => !!saying || speakingNow() || (!pendingOk && document.body.classList.contains("thinking")),
+  patience: () => (wantsText() ? 15000 : 0),   // "What should I say to Aditi?": longer to answer than the usual 5 s
   onPartial(text) {
-    if (saying || live.speaking) {
-      if (wordCount(text) < 2 || ownVoice(text)) return;   // its own voice coming back, or a cough: keep talking
-      hush("cut");                                       // you started talking over J.A.S.S.I: it stops
-    }
     setMode("listening");
     bubble({ text, who: "you" });
     liveUtterance().onText(text, false);
   },
   onFinal(text) {
-    if (ownVoice(text)) return;
     trace("heard_line", { text, engine: "scribe", platform: native?.platform || "web" });
     liveUtterance().onText(text, true);
   },
   onMode(m) {
     if (m === "connecting") { setMode("listening"); $("#heard").innerHTML = `<span class="hint">Connecting…</span>`; bubble({ visible: true, state: "listening" }); return; }
-    if (m === "listening") { if ($("#heard .hint")) $("#heard").innerHTML = `<span class="hint">Listening… just talk, and cut in any time.</span>`; if (!document.body.classList.contains("speaking")) setMode("listening"); bubble({ state: "listening" }); return; }
-    if (!document.body.classList.contains("speaking") && !document.body.classList.contains("thinking")) setMode("idle");
+    if (m === "listening") { if ($("#heard .hint")) $("#heard").innerHTML = `<span class="hint">Listening… just talk.</span>`; if (!speakingNow()) setMode("listening"); bubble({ state: "listening" }); return; }
+    if (m === "muted") return showMuted();
+    if (m === "busy") { if (!speakingNow()) bubble({ state: "thinking" }); return; }   // you've finished: the mic is shut while J.A.S.S.I works
+    if (!speakingNow() && !document.body.classList.contains("thinking")) setMode("idle");
     bubble({ state: "sleep" });
   },
   onEnd(why) {
@@ -799,7 +818,19 @@ function bubble(o) {
 }
 onNative("bubble", d => {
   if (d.action === "dismissed") { bubbleGone = true; return; }
+  // The bubble's two small buttons. Mute: the call stays open, nothing is heard. Stop: J.A.S.S.I stops listening
+  // (and talking) and waits for a tap on the orb or "Jassi".
+  if (d.action === "mute") { if (live.active) live.mute(); return; }
+  if (d.action === "stop") {
+    hush();
+    if (live.active) return void live.end("user");
+    if (ear.mode === "paused") { ear.stop(); startHandsFree(); }
+    setMode("idle");
+    return bubble({ state: "sleep" });
+  }
   if (d.action === "tap") {
+    if (live.active && live.muted) return void live.mute(false);                               // tap the orb: listening again
+    if (live.active && (saying || speakingNow())) { hush(); return setMode("listening"); }     // tap while it talks: it stops and listens
     if (document.body.classList.contains("speaking")) { hush(); setMode("idle"); return talkDone(0); }
     if (ear.mode === "follow" || ear.mode === "req") { ear.pause(); setMode("idle"); return bubble({ state: "sleep" }); }
     talkNow();

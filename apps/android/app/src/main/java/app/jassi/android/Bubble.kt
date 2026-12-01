@@ -45,6 +45,7 @@ class Bubble(
     private val onTap: () -> Unit,
     private val onDropped: () -> Unit,   // let go over the bin
     private val onGone: () -> Unit,      // …and it has finished shrinking into it
+    private val onAct: (String) -> Unit = {},   // "mute" or "stop": one of the two small buttons under it
 ) {
     private val context: Context = if (Build.VERSION.SDK_INT >= 30) {
         val screen = base.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
@@ -56,6 +57,7 @@ class Bubble(
 
     private var geometry = measure()
     private var orb: OrbView? = null
+    private var controls: ControlsView? = null
     private var bin: Pair<FrameLayout, BinView>? = null
     private var caption: Pair<FrameLayout, TextView>? = null
     private var at = geometry.home()
@@ -64,7 +66,7 @@ class Bubble(
     var leaving = false
         private set
     var state = "sleep"
-        set(value) { field = value; orb?.state = value }
+        set(value) { field = value; orb?.state = value; syncControls() }
 
     val shown get() = orb != null && !leaving
 
@@ -97,6 +99,7 @@ class Bubble(
                 y = at.y.px()
             })
             orb = view
+            syncControls()
             // let a drag start at the screen edge without Android reading it as "back"
             if (Build.VERSION.SDK_INT >= 29) view.post {
                 view.systemGestureExclusionRects = listOf(Rect(0, 0, view.width, view.height))
@@ -113,11 +116,43 @@ class Bubble(
         main.removeCallbacksAndMessages(null)
         settle?.cancel()
         removeCaption()
-        listOfNotNull(orb, bin?.first).forEach { try { windows.removeViewImmediate(it) } catch (_: Exception) { } }
+        listOfNotNull(orb, bin?.first, controls).forEach { try { windows.removeViewImmediate(it) } catch (_: Exception) { } }
         orb = null
         bin = null
+        controls = null
         dragging = false
         leaving = false
+    }
+
+    /** The mute and stop buttons sit under the orb while J.A.S.S.I is awake; never asleep, never during a drag. */
+    private fun syncControls() {
+        val view = controls
+        if (!shown || state == "sleep" || dragging) {
+            if (view != null) {
+                controls = null
+                try { windows.removeViewImmediate(view) } catch (_: Exception) { }
+            }
+            return
+        }
+        val spot = geometry.controls(at)
+        if (view != null) {
+            view.muted = state == "muted"
+            update(view) { x = spot.x.px(); y = spot.y.px() }
+            return
+        }
+        val fresh = ControlsView(context, onAct).apply {
+            muted = state == "muted"
+            contentDescription = context.getString(R.string.bubble_controls)
+        }
+        try {
+            windows.addView(fresh, params(geometry.size.px(), geometry.controlsHeight.px(), touchable = true).apply {
+                x = spot.x.px()
+                y = spot.y.px()
+            })
+            controls = fresh
+            fresh.alpha = 0f
+            fresh.animate().alpha(1f).setDuration(200).start()
+        } catch (_: Exception) { }
     }
 
     /** The screen changed shape: stay on the same side. */
@@ -280,6 +315,7 @@ class Bubble(
     private fun startDrag() {
         dragging = true
         orb?.dragging = true
+        syncControls()
         clearCaption()
         bin?.let { (holder, view) ->
             holder.visibility = View.VISIBLE
@@ -314,6 +350,7 @@ class Bubble(
         } else {
             orb?.hot = false
             glide(geometry.rest(at, vx, vy))
+            syncControls()
         }
     }
 
@@ -333,6 +370,7 @@ class Bubble(
     private fun place(spot: Spot) {
         at = spot
         orb?.let { update(it) { x = spot.x.px(); y = spot.y.px() } }
+        controls?.let { view -> geometry.controls(spot).let { c -> update(view) { x = c.x.px(); y = c.y.px() } } }
     }
 
     // ── windows ─────────────────────────────────────────────────────────────────────────────

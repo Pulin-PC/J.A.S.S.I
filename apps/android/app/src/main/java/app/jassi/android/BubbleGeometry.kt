@@ -16,6 +16,8 @@ class BubbleGeometry(val area: Area, private val density: Float) {
     /** The bubble window: a 52 dp orb plus room for its glow. */
     val size = SIZE * density
     val binSize = BIN * density
+    /** The strip under the orb that holds the two small buttons (mute, stop): as wide as the bubble window. */
+    val controlsHeight = CONTROLS * density
     private val edge = 2 * density
     private val margin = 30 * density
     private val midX = (area.left + area.right) / 2
@@ -53,6 +55,9 @@ class BubbleGeometry(val area: Area, private val density: Float) {
         return rest(Spot(if (at.x + from.size / 2 < from.midX) area.left else area.right - size, y), 0f, 0f)
     }
 
+    /** Top-left of the buttons strip: just under the orb, never below the usable screen. */
+    fun controls(at: Spot) = Spot(at.x, (at.y + size - 8 * density).within(area.top, area.bottom - controlsHeight))
+
     /** The caption goes on the side with more room. */
     fun captionOnLeft(at: Spot) = at.x + size / 2 > midX
 
@@ -69,6 +74,7 @@ class BubbleGeometry(val area: Area, private val density: Float) {
     companion object {
         const val SIZE = 80f
         const val BIN = 140f
+        const val CONTROLS = 40f
         const val SETTLE_MS = 420L
 
         /** Spring-like glide (ease-out-back): overshoots a little, then comes back. */

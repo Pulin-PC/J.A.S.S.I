@@ -14,6 +14,7 @@
     <string name="bubble_on">The J.A.S.S.I bubble is on</string>
     <string name="turn_off">Turn off</string>
     <string name="bubble_label">J.A.S.S.I: tap to talk, drag to move, drop on the bin to hide</string>
+    <string name="bubble_controls">Left: mute the microphone. Right: stop J.A.S.S.I</string>
     <string name="reminders">Reminders</string>
     <string name="snooze">Snooze 10 min</string>
     <string name="done">Done</string>

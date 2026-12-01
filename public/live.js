@@ -2,14 +2,20 @@
 //   ears   Scribe, ElevenLabs' live speech-to-text. The mic streams to it; words come back while you talk
 //          (partials, which J.A.S.S.I's own parser acts on mid-sentence) and as a final line when you finish a turn.
 //   mouth  ElevenLabs streaming text-to-speech: the reply starts playing on its first chunk.
-// The mic stays open after J.A.S.S.I answers, so you can follow up without "Jassi", and speaking over J.A.S.S.I
-// cuts it off. The call closes after 30 s with nobody talking and nothing running.
+// Turn taking: the moment you finish a sentence (Scribe's own end-of-speech) the mic shuts. It stays shut while
+// J.A.S.S.I works and talks, plus a short tail, so J.A.S.S.I never hears itself. Then it opens for a follow-up
+// (no "Jassi" needed); 5 s with nobody talking and nothing running closes the call. Because the mic is shut while
+// J.A.S.S.I talks, you can't cut in by voice: tap the orb (or press Esc) and it stops and listens.
 // Both connections go straight from this page to ElevenLabs with one-use passes from this computer
 // (/api/voice-agent/listen and /say): the key never reaches the page. Same in the Mac/Windows windows, the
 // Android app (passes come through the phone link, public/relay.js) and a browser.
 const SDK_URL = "vendor/elevenlabs/client.js";
 const SCRIBE_WORKLET = "vendor/elevenlabs/worklets/scribeAudioProcessor.js";
-export const QUIET_MS = 30000;
+export const QUIET_MS = 5000;        // nobody talking and nothing running for this long: the call closes
+export const TAIL_MS = 400;          // after J.A.S.S.I's last sound the mic stays shut this long (room echo, speaker lag)
+export const ECHO_MS = 4000;         // for this long after J.A.S.S.I talked, a line made of its own last words is dropped
+export const MUTE_MAX_MS = 120000;   // muted and forgotten for this long: the call closes
+const TURN_MS = 2000;                // a sentence Scribe never finished stops holding a reply back after this long
 // Listening: Scribe's realtime model, and the turn ends after this much silence (short: snappy, like a person).
 // English first: Hindi words come out in English letters, never Devanagari; people's names are given as key terms.
 export const EARS = { modelId: "scribe_v2_realtime", vadSilenceThresholdSecs: 0.7, languageCode: "en" };
@@ -53,11 +59,23 @@ function createMouth(post) {
   }
 
   function stop() { const p = playing; playing = null; p?.stop(); }
-  // say(text, {onStart, onEnd(how)}): how is "done", "cut" (stopped) or "failed" (nothing was heard).
-  async function say(text, { onStart, onEnd } = {}) {
+  // say(text, {onStart, onWords(chars), onEnd(how)}): how is "done", "cut" (stopped) or "failed" (nothing was heard).
+  // onWords says how many characters of the text have been spoken so far, a few times a second (the live caption).
+  async function say(text, { onStart, onWords, onEnd } = {}) {
     stop();
     const me = { stopped: false, sources: [], ws: null, started: false, ended: false };
-    const end = how => { if (me.ended) return; me.ended = true; if (playing === me) playing = null; onEnd?.(how); prepare().catch(() => {}); };
+    // Each piece of sound: when it plays (the audio clock) and how many characters it carries. ElevenLabs says so
+    // when it sends timings; otherwise the count is spread evenly over the sound (about 15 characters a second
+    // until the whole reply has arrived).
+    const marks = []; let told = 0, total = 0, known = true;
+    const spokenChars = () => {
+      const now = ac.currentTime; let n = 0;
+      for (const k of marks) { if (now >= k.t1) n = k.c1; else { if (now > k.t0) n = k.c0 + (k.c1 - k.c0) * (now - k.t0) / (k.t1 - k.t0); break; } }
+      if (!known && finalSeen && total > 0) { let played = 0; for (const k of marks) played += Math.max(0, Math.min(now, k.t1) - k.t0); n = text.length * played / total; }
+      return Math.min(text.length, Math.round(n));
+    };
+    const tell = setInterval(() => { if (!me.started || me.ended) return; const n = spokenChars(); if (n > told) onWords?.(told = n); }, 90);
+    const end = how => { if (me.ended) return; if (how === "done" && told < text.length) onWords?.(text.length); me.ended = true; clearInterval(tell); if (playing === me) playing = null; onEnd?.(how); prepare().catch(() => {}); };
     me.stop = () => { me.stopped = true; try { me.ws?.close(); } catch {} for (const s of me.sources) { try { s.stop(); } catch {} } end("cut"); };
     playing = me;
     try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== "running") await ac.resume(); } catch {}
@@ -82,6 +100,9 @@ function createMouth(post) {
         src.buffer = buf; src.connect(ac.destination);
         const at = Math.max(ac.currentTime + 0.02, next);
         src.start(at); next = at + buf.duration; last = src;
+        const from = marks.length ? marks[marks.length - 1].c1 : 0, timed = (m.alignment || m.normalizedAlignment)?.chars?.length;
+        if (!timed) known = false;
+        marks.push({ t0: at, t1: next, c0: from, c1: from + (timed || buf.duration * 15) }); total += buf.duration;
         me.sources.push(src);
         if (!me.started) { me.started = true; onStart?.(); }
       }
@@ -92,23 +113,85 @@ function createMouth(post) {
     ws.send(JSON.stringify({ text: text.trim() + " ", try_trigger_generation: true }));
     ws.send(JSON.stringify({ text: "" }));   // that's all: finish and close
   }
-  return { say, stop, warm: () => prepare().catch(() => {}), get speaking() { return !!playing; } };
+  return {
+    say, stop, warm: () => prepare().catch(() => {}), get speaking() { return !!playing; },
+    // How long the speakers lag behind the audio clock (Bluetooth can be a quarter second), in ms.
+    get lag() { const l = Number(ac?.outputLatency); return l > 0 ? Math.min(1500, l * 1000) : 0; },
+  };
 }
 
 // ---------------------------------------------------------------- the ears: Scribe live speech-to-text
+const bare = x => String(x || "").toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").replace(/\s+/g, " ").trim();
 /**
  * hooks: post(url, body) · onPartial(text) while you talk · onFinal(text) when you finish a turn ·
- * onMode("connecting"|"listening"|"idle") · onEnd(why) · onError(title, body, code) ·
- * busy() -> true while J.A.S.S.I is working, talking or waiting for your OK (the call stays open)
+ * onMode("connecting"|"listening"|"busy"|"muted"|"idle") · onEnd(why) · onError(title, body, code) ·
+ * busy() -> true while J.A.S.S.I is working, talking or waiting for your OK (the call stays open) ·
+ * hold() -> true while J.A.S.S.I is working or talking (the mic stays shut; not while it waits for your yes) ·
+ * patience() -> ms to wait for you when J.A.S.S.I has just asked something (0: the usual 5 s)
  */
 export function createLive(hooks) {
   const mouth = createMouth(hooks.post);
   let conn = null, connecting = false, lastHeard = 0, quiet = null, closing = "";
+  let mode = "idle";
+  let muted = false, mutedAt = 0;   // you pressed mute: nothing is heard until you unmute
+  let shut = null;                  // whether the mic is shut right now (null: not set yet)
+  let lastBusy = 0;                 // the last moment J.A.S.S.I was working or talking
+  let turnOpen = false;             // you are mid-sentence: words heard, the line not finished yet
+  let waiting = null;               // a reply held back until you finish your sentence
+  let spoken = "";                  // what J.A.S.S.I said last, as bare words
   setTimeout(() => { loadSdk().catch(() => {}); }, 2500);
+
+  const working = () => mouth.speaking || !!hooks.hold?.();
+  // Is the mic shut? Never mid-sentence (J.A.S.S.I acts on clear commands while you are still talking, and you
+  // keep the floor); otherwise while J.A.S.S.I works or talks, and for a short tail after its last sound.
+  function deaf(now = Date.now()) {
+    if (muted) return true;
+    if (turnOpen) return false;
+    if (working()) lastBusy = now;
+    return now - lastBusy < TAIL_MS + mouth.lag;
+  }
+  // A line made of J.A.S.S.I's own last words, right after it talked (a far, slow speaker): never yours.
+  function own(text, now) {
+    if (!spoken || now - lastBusy > ECHO_MS) return false;
+    const t = bare(text);
+    return t.split(" ").length >= 3 && (" " + spoken + " ").includes(" " + t + " ");
+  }
+  // Shut or open the real microphone (a shut mic sends silence, so the connection stays up) and say what the call is doing.
+  function sync(now = Date.now()) {
+    if (!conn) return;
+    const off = deaf(now);
+    if (off !== shut) {
+      let done = true;
+      try { off ? conn.mute() : conn.unmute(); } catch { done = !off; }   // the mic isn't up yet: it starts open, a mute is tried again
+      if (done) { shut = off; if (!off) lastHeard = now; }                // open again: a fresh 5 s to say something
+    }
+    const m = muted ? "muted" : off ? "busy" : "listening";
+    if (m !== mode) { mode = m; hooks.onMode?.(m); }
+  }
+  const speakNow = w => mouth.say(w.text, w.cb);
+  function closeTurn() { turnOpen = false; const w = waiting; waiting = null; if (w) speakNow(w); }
+  function heard(m, final) {
+    const text = String(m?.text || "").trim(), now = Date.now();
+    if (!conn || !text || deaf(now) || own(text, now)) return;   // nothing said, the mic was shut, or J.A.S.S.I's own words
+    lastHeard = now;
+    if (!final) { turnOpen = true; hooks.onPartial?.(text); return; }
+    turnOpen = false; lastBusy = now;   // you've finished: the mic shuts at once, and opens again when J.A.S.S.I has answered
+    sync(now);
+    hooks.onFinal?.(text);
+    closeTurn();
+  }
+  function tick() {
+    if (!conn) return;
+    const now = Date.now();
+    if (turnOpen && now - lastHeard > TURN_MS) closeTurn();
+    sync(now);
+    if (muted) { if (now - mutedAt > MUTE_MAX_MS) end("quiet"); return; }
+    if (!shut && !turnOpen && !hooks.busy?.() && now - lastHeard > (hooks.patience?.() || QUIET_MS)) end("quiet");
+  }
 
   async function start({ wakeText = "" } = {}) {
     if (conn || connecting) return true;
-    connecting = true; hooks.onMode?.("connecting");
+    connecting = true; mode = "connecting"; hooks.onMode?.("connecting");
     mouth.warm();
     try {
       const [SDK, pass] = await Promise.all([loadSdk(), hooks.post("/api/voice-agent/listen", {}).catch(() => ({ ok: false, say: "Your computer's J.A.S.S.I didn't answer." }))]);
@@ -127,12 +210,12 @@ export function createLive(hooks) {
         c.on(E.CLOSE, () => { clearTimeout(t); fail(new Error("closed")); });
       });
       conn = c;
-      c.on(E.PARTIAL_TRANSCRIPT, m => { const text = String(m?.text || "").trim(); if (!text) return; lastHeard = Date.now(); hooks.onPartial?.(text); });
-      c.on(E.COMMITTED_TRANSCRIPT, m => { const text = String(m?.text || "").trim(); if (!text) return; lastHeard = Date.now(); hooks.onFinal?.(text); });
+      c.on(E.PARTIAL_TRANSCRIPT, m => heard(m, false));
+      c.on(E.COMMITTED_TRANSCRIPT, m => heard(m, true));
       c.on(E.CLOSE, () => ended(closing || "closed"));
       for (const ev of [E.ERROR, E.QUOTA_EXCEEDED, E.SESSION_TIME_LIMIT_EXCEEDED, E.RESOURCE_EXHAUSTED]) c.on(ev, () => end(ev));
     } catch (e) {
-      connecting = false; conn = null; hooks.onMode?.("idle");
+      connecting = false; conn = null; mode = "idle"; hooks.onMode?.("idle");
       const why = e.code === "sign_in" ? ["Sign in to talk", e.say] : e.code === "not_approved" ? ["Waiting for approval", e.say] : e.code === "limit" ? ["Voice is resting", e.say]
         : /Permission|NotAllowed|denied/i.test(String(e?.name || e?.message)) ? ["Microphone is off", "Allow the microphone for J.A.S.S.I, then try again."]
         : ["Can't start voice", e.say || "Check your internet and try again, or type instead."];
@@ -140,11 +223,11 @@ export function createLive(hooks) {
       hooks.onEnd?.("failed");
       return false;
     }
-    connecting = false; lastHeard = Date.now();
-    hooks.onMode?.("listening");
+    connecting = false; lastHeard = Date.now(); shut = null; muted = false; turnOpen = false;
+    sync();
     clearInterval(quiet);
-    quiet = setInterval(() => { if (conn && !mouth.speaking && !hooks.busy?.() && Date.now() - lastHeard > QUIET_MS) end("quiet"); }, 1000);
-    if (wakeText) hooks.onFinal?.(wakeText);
+    quiet = setInterval(tick, 100);
+    if (wakeText) { lastBusy = Date.now(); sync(); hooks.onFinal?.(wakeText); }
     return true;
   }
   function end(why = "user") {
@@ -157,6 +240,8 @@ export function createLive(hooks) {
   function ended(why) {
     if (!conn && !connecting) return;
     conn = null; connecting = false; clearInterval(quiet);
+    muted = false; shut = null; mode = "idle";
+    closeTurn();   // a reply that was waiting for the end of your sentence is spoken now
     hooks.onMode?.("idle");
     hooks.onEnd?.(closing || why);
     closing = "";
@@ -164,9 +249,26 @@ export function createLive(hooks) {
   return {
     start, end,
     get active() { return !!conn || connecting; },
+    get mode() { return mode; },
+    // Mute: the call stays open but nothing is heard until you unmute. mute() flips it; mute(true/false) sets it.
+    get muted() { return muted; },
+    mute(on = !muted) {
+      if (!conn) return false;
+      muted = !!on; mutedAt = Date.now();
+      if (muted) closeTurn();
+      sync();
+      return muted;
+    },
     // J.A.S.S.I's voice, in or out of a call. -> calls onEnd("done" | "cut" | "failed")
-    say: (text, cb) => { lastHeard = Date.now(); return mouth.say(text, { ...cb, onEnd: how => { lastHeard = Date.now(); cb?.onEnd?.(how); } }); },
-    stopSaying: () => mouth.stop(),
-    get speaking() { return mouth.speaking; },
+    // Mid-sentence (you are still talking) the reply waits for the end of your sentence: J.A.S.S.I never talks over you.
+    say(text, cb) {
+      lastHeard = Date.now(); spoken = bare(text);
+      const w = { text, cb: { ...cb, onEnd: how => { lastHeard = Date.now(); cb?.onEnd?.(how); } } };
+      const old = waiting; waiting = null; old?.cb.onEnd?.("cut");
+      if (conn && turnOpen) { waiting = w; return; }
+      return speakNow(w);
+    },
+    stopSaying() { const w = waiting; waiting = null; w?.cb.onEnd?.("cut"); mouth.stop(); },
+    get speaking() { return mouth.speaking || !!waiting; },
   };
 }

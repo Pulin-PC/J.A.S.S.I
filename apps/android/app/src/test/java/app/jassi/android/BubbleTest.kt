@@ -53,6 +53,11 @@ class BubbleGeometryTest {
         assertEquals(Spot(2f, 420f), g.rest(Spot(300f, 300f), -2000f, 1000f))
     }
 
+    @Test fun `the mute and stop buttons sit just under the orb, and stay on the screen`() {
+        assertEquals(Spot(318f, 300f + 80f - 8f), g.controls(Spot(318f, 300f)))
+        assertEquals(752f - g.controlsHeight, g.controls(Spot(318f, 700f)).y)
+    }
+
     @Test fun `rests clear of the top and bottom`() {
         assertEquals(70f, g.rest(Spot(0f, 100f), 0f, -9000f).y)
         assertEquals(642f, g.rest(Spot(0f, 600f), 0f, 9000f).y)

@@ -7,10 +7,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.cos
@@ -18,10 +21,11 @@ import kotlin.math.min
 
 private const val CYAN = 0x46ECFF
 private const val RED = 0xFF5C70
+private const val AMBER = 0xFFB240
 
 private fun argb(alpha: Float, rgb: Int) = ((alpha.coerceIn(0f, 1f) * 255).toInt() shl 24) or (rgb and 0xFFFFFF)
 
-/** The glass orb, drawn like the Mac bubble: sleep, listening, thinking and speaking looks. */
+/** The glass orb, drawn like the Mac bubble: sleep, listening, thinking, speaking and muted looks. */
 @SuppressLint("ViewConstructor")
 class OrbView(context: Context) : View(context) {
     var state = "sleep"
@@ -87,11 +91,11 @@ class OrbView(context: Context) : View(context) {
         val k = if (moving) min(1f, dt / 110f) else 1f
         val wantScale = if (hot) .8f else if (dragging) 1.12f else 1f
         val wantAlpha = if (state == "sleep" && !dragging) .72f else 1f
-        val wantGlow = when (state) { "listening" -> 1f; "thinking" -> .75f; "speaking" -> .9f; else -> .18f }
+        val wantGlow = when (state) { "listening" -> 1f; "thinking" -> .75f; "speaking" -> .9f; "muted" -> .4f; else -> .18f }
         scale += (wantScale - scale) * k
         alphaNow += (wantAlpha - alphaNow) * k
         glow += (wantGlow - glow) * k
-        val c = if (hot) RED else CYAN
+        val c = if (hot) RED else if (state == "muted") AMBER else CYAN
         if (c != colour) {
             colour = c
             shaders = Shaders(c)
@@ -154,12 +158,30 @@ class OrbView(context: Context) : View(context) {
             "sleep" -> wave(seconds, 4.2f).let { coreScale = .82f + .12f * it; coreAlpha = .55f + .25f * it }
             "thinking" -> wave(seconds, 1.1f).let { coreScale = 1f - .06f * it; coreAlpha = 1f - .2f * it }
             "speaking" -> coreScale = .9f + .22f * wave(seconds, 1f)
+            "muted" -> { coreScale = .86f; coreAlpha = .5f }
         }
         canvas.save()
         canvas.scale(coreScale, coreScale)
         fill(canvas, shaders.coreGlow, 17f, a * coreAlpha)
         fill(canvas, shaders.core, 11f, a * coreAlpha)
         canvas.restore()
+
+        // muted: a line through the orb
+        if (state == "muted") {
+            canvas.save()
+            canvas.rotate(45f)
+            paint.shader = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = 6f
+            paint.color = argb(.85f * a, 0x01060C)
+            canvas.drawLine(0f, -18f, 0f, 18f, paint)
+            paint.strokeWidth = 3f
+            paint.color = argb(a, colour)
+            canvas.drawLine(0f, -18f, 0f, 18f, paint)
+            paint.strokeCap = Paint.Cap.BUTT
+            canvas.restore()
+        }
 
         // glint
         canvas.save()
@@ -173,7 +195,7 @@ class OrbView(context: Context) : View(context) {
         // Full frame rate only while something is happening; the slow sleep breathing needs far less battery.
         val settling = popAt != 0L || byeAt != 0L || kotlin.math.abs(wantScale - scale) > .005f ||
             kotlin.math.abs(wantAlpha - alphaNow) > .005f || kotlin.math.abs(wantGlow - glow) > .005f
-        if (moving && (settling || state != "sleep")) postInvalidateOnAnimation()
+        if (moving && (settling || state != "sleep" && state != "muted")) postInvalidateOnAnimation()
         else if (moving) postInvalidateDelayed(50)
     }
 
@@ -260,6 +282,91 @@ class BinView(context: Context) : View(context) {
             moveTo(6.3f, 7f); lineTo(7.2f, 18.6f); quadTo(7.35f, 20.3f, 9.1f, 20.3f); lineTo(14.9f, 20.3f); quadTo(16.65f, 20.3f, 16.8f, 18.6f); lineTo(17.7f, 7f)
             moveTo(10.2f, 11f); lineTo(10.2f, 16.2f)
             moveTo(13.8f, 11f); lineTo(13.8f, 16.2f)
+        }
+    }
+}
+
+/**
+ * The two small buttons under the orb while J.A.S.S.I is awake: mute the microphone (left) and stop J.A.S.S.I
+ * (right). Drawn like the Mac ones. Each half of the strip is one button, so they are easy to hit.
+ */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+class ControlsView(context: Context, private val onAct: (String) -> Unit) : View(context) {
+    var muted = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+
+    private val dp = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var held = ""   // the button under the finger
+    private val dark = RadialGradient(0f, -6f, 22f, 0xF51A303E.toInt(), 0xF5040E16.toInt(), Shader.TileMode.CLAMP)
+    private val amber = RadialGradient(0f, -6f, 22f, 0xFFFFD08A.toInt(), 0xFFFFAB3D.toInt(), Shader.TileMode.CLAMP)
+    private val red = RadialGradient(0f, -6f, 22f, 0xF5FF5C70.toInt(), 0xF5961428.toInt(), Shader.TileMode.CLAMP)
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val which = if (event.x < width / 2f) "mute" else "stop"
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> held = which
+            MotionEvent.ACTION_MOVE -> if (held != which) held = ""
+            MotionEvent.ACTION_UP -> {
+                if (held == which) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onAct(which)
+                }
+                held = ""
+            }
+            MotionEvent.ACTION_CANCEL -> held = ""
+        }
+        invalidate()
+        return true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.translate(width / 2f, height / 2f)
+        canvas.scale(dp, dp)
+        button(canvas, -21f, "mute")
+        button(canvas, 21f, "stop")
+    }
+
+    private fun button(canvas: Canvas, x: Float, which: String) {
+        val down = held == which
+        val lit = which == "mute" && muted
+        canvas.save()
+        canvas.translate(x, 0f)
+        if (down) canvas.scale(.92f, .92f)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        paint.shader = if (lit) amber else if (down && which == "stop") red else dark
+        canvas.drawCircle(0f, 0f, 17f, paint)
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1f
+        paint.color = if (lit) argb(.5f, AMBER) else argb(.34f, CYAN)
+        canvas.drawCircle(0f, 0f, 16.5f, paint)
+
+        // the icon, on a 24 × 24 grid, 17 dp wide
+        canvas.scale(17f / 24f, 17f / 24f)
+        canvas.translate(-12f, -12f)
+        if (which == "stop") {
+            paint.style = Paint.Style.FILL
+            paint.color = if (down) Color.WHITE else 0xFFFF8091.toInt()
+            canvas.drawRoundRect(7f, 7f, 17f, 17f, 2.2f, 2.2f, paint)
+        } else {
+            paint.strokeWidth = 2f
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.color = if (lit) 0xFF1A0F00.toInt() else 0xFFE3F8FF.toInt()
+            canvas.drawPath(MIC, paint)
+            if (lit) canvas.drawLine(4f, 4f, 20f, 20f, paint)
+            paint.strokeCap = Paint.Cap.BUTT
+        }
+        canvas.restore()
+    }
+
+    private companion object {
+        val MIC = Path().apply {
+            addRoundRect(9f, 3f, 15f, 14f, 3f, 3f, Path.Direction.CW)
+            addArc(5.5f, 4.5f, 18.5f, 17.5f, 0f, 180f)
+            moveTo(12f, 17.5f); lineTo(12f, 21f)
         }
     }
 }

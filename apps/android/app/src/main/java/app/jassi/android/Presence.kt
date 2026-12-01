@@ -24,7 +24,7 @@ import org.json.JSONObject
  * microphone held for hands-free. [PresenceService] makes it so. Main thread only.
  */
 object Presence {
-    private val STATES = setOf("sleep", "listening", "thinking", "speaking")
+    private val STATES = setOf("sleep", "listening", "thinking", "speaking", "muted")
 
     var bubble = false
         private set
@@ -139,7 +139,9 @@ class PresenceService : Service() {
         if (overlay) {
             val bubble = bubbleView ?: Bubble(this, onTap = {
                 Shell.bridge?.event(JSONObject().put("type", "bubble").put("action", "tap"))
-            }, onDropped = Presence::dismissed, onGone = ::apply).also { bubbleView = it }
+            }, onDropped = Presence::dismissed, onGone = ::apply, onAct = { action ->   // its mute or stop button
+                Shell.bridge?.event(JSONObject().put("type", "bubble").put("action", action))
+            }).also { bubbleView = it }
             bubble.state = Presence.state
             if (!bubble.show()) bubbleView = null
         } else if (bubbleView?.leaving != true) {   // let it finish shrinking into the bin
