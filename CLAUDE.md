@@ -4,6 +4,9 @@ These rules apply to everyone's Claude (Pulin, Gatik, Aditi, …) in every branc
 
 ## 1. Working code is frozen
 
+**Gatik, Aditi: tell your Claude to read this file before every change.** If your change needs to touch anything in
+section 2, ask Pulin first.
+
 When Pulin says a feature **works**, that code is frozen.
 
 - When you make a change or add a feature, **do not touch the code of a working feature**: no edits, refactors,
@@ -28,6 +31,12 @@ Add a line here every time Pulin confirms something works.
 - **Approval cards** ("needs your OK"): they reach the device and page that asked, within a second.
 - **Opening apps** (`open_app`) and **screen control** (`screen_open`/`screen_read`/`screen_act`).
 - **The thinking brain** (Claude Code via `brain/bridge.js`): it answers in a few seconds.
+- **WhatsApp send from the Mac, end to end** (approved 1 Dec 2026, 0.5.4): the approval card shows within a second,
+  then J.A.S.S.I opens WhatsApp, types the message and sends it on its own.
+- **Device IDs are permanent** (approved 1 Dec 2026): pairing again only renews the token; the ID, app list,
+  reminders and tracked messages stay. Code paths: `pairDevice` in `server/device.js`, and `deviceKey`,
+  `ensurePaired` and `keepScan` in `public/app.js` (the page keeps the ID under the one key
+  `jassi.device.local`, never per email). `setHereUser("")` in `refresh()` must stay as it is.
 
 ## 3. Other standing rules
 
