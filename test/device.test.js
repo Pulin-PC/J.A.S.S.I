@@ -251,3 +251,24 @@ test("a question asked on the phone is shown and answered on the phone only, nev
   assert.equal(seen.browser.filter(x => x === "event: timer").length, 1); assert.equal(seen.mac.filter(x => x === "event: timer").length, 0);
   assert.ok(sees({}, undefined)); assert.deepEqual(withDevice("x", () => hereScope(), "", "bad"), { device: "", page: "" });
 });
+
+test("a device keeps its id for good: pairing again only changes the token, and its app list stays", async () => {
+  fresh();
+  const first = await pairDevice({ platform: "macos", name: "Mac" });
+  rt.state.scans = { [first.deviceId]: { key: first.deviceId, platform: "macos", at: 1, apps: [{ id: "net.whatsapp.WhatsApp", name: "WhatsApp" }] } };
+  const again = await pairDevice({ platform: "macos", name: "Mac", replaces: first.deviceId });
+  assert.equal(again.deviceId, first.deviceId);                                   // same id
+  assert.equal(await deviceFor(first.token), null);                               // the old token no longer works
+  assert.equal((await deviceFor(again.token)).id, first.deviceId);
+  assert.equal(Object.keys(rt.state.devices).length, 1);
+  const r = await api("GET", "/api/state", "", {});
+  assert.ok(JSON.parse(r.body).scans[first.deviceId]?.apps.length, "the app list survives pairing again");
+  // Unpaired in between (an older page did that): the same id comes back.
+  unpairDevice(first.deviceId);
+  assert.equal((await pairDevice({ platform: "macos", replaces: first.deviceId })).deviceId, first.deviceId);
+  // The app on this computer lost the id (new storage key, cleared storage): it still gets its own device back.
+  assert.equal((await pairDevice({ platform: "macos", thisComputer: true })).deviceId, first.deviceId);
+  // Never someone else's: a phone can't take the Mac's id, and a phone with no id is a new device.
+  assert.notEqual((await pairDevice({ platform: "android", replaces: first.deviceId })).deviceId, first.deviceId);
+  assert.notEqual((await pairDevice({ platform: "android", thisComputer: true })).deviceId, first.deviceId);
+});

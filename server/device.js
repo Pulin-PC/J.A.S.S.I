@@ -55,12 +55,24 @@ export function makeDeviceHub() {
 }
 
 // ---------------------------------------------------------------- pairing
-export async function pairDevice({ platform, name } = {}) {
+// A device keeps its id for good: pairing again only gives it a new token. Its app list, reminders and tracked messages
+// all hang off the id, so a new id made the device look empty ("pick the chat yourself" instead of sending).
+//   replaces: the id this device had. Kept if it is this platform's, or if it was unpaired since (same id again).
+//   thisComputer: the Mac / Windows app on the computer running this server. It gets back its existing device even when
+//                 the page lost the id (cleared storage, a new storage key), because this computer is one device.
+export async function pairDevice({ platform, name, replaces = "", thisComputer = false } = {}) {
   const devices = (rt.state.devices ||= {});
-  const id = "dev_" + rand(6), token = "jd_" + rand(32);
-  const old = Object.values(devices).sort((a, b) => a.at - b.at);
+  const p = PLATFORMS.includes(platform) ? platform : "unknown";
+  const was = String(replaces || "");
+  const mine = Object.values(devices).filter(d => d.platform === p).sort((a, b) => b.at - a.at)[0];
+  const keep = devices[was]?.platform === p ? was
+    : /^dev_[A-Za-z0-9_-]{4,40}$/.test(was) && !devices[was] ? was
+    : thisComputer && (p === "macos" || p === "windows") && mine ? mine.id : "";
+  const id = keep || "dev_" + rand(6), token = "jd_" + rand(32);
+  if (devices[id]) rt.unregisterDevice?.(devices[id].hash);   // the old token stops working
+  const old = Object.values(devices).filter(d => d.id !== id).sort((a, b) => a.at - b.at);
   while (old.length >= MAX_DEVICES) unpairDevice(old.shift().id);
-  devices[id] = { id, platform: PLATFORMS.includes(platform) ? platform : "unknown", name: String(name || platform || "Device").slice(0, 40), hash: await hashToken(token), at: Date.now() };
+  devices[id] = { id, platform: p, name: String(name || platform || "Device").slice(0, 40), hash: await hashToken(token), at: Date.now() };
   rt.save();
   await rt.registerDevice?.(devices[id].hash);   // Cloudflare: lets the Worker route this token to this person's space
   return { deviceId: id, token };                // the token is shown once and only its hash is kept

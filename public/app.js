@@ -1057,13 +1057,13 @@ async function ensurePaired() {
     await new Promise(r => setTimeout(r, 4000));
     const st = await fetch("/api/state", { headers: hereHeaders() }).then(r => r.json()).catch(() => null);
     if (online(st?.devices)) return;
-    post("/api/device/unpair", { deviceId: have }).catch(() => {});
   }
   const names = { android: "Android phone", macos: "Mac", windows: "Windows PC" };
-  const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device", replaces: have || "" });
+  // Pairing again keeps this device's id (server/device.js): only the token is new.
+  const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device", replaces: have || "", thisComputer: !RELAY && (native.platform === "macos" || native.platform === "windows") });
   if (!r.token) return;
   const ok = await native.pair({ server: location.origin, deviceId: r.deviceId, token: r.token }).catch(() => null);
-  if (ok?.ok) { LS.set(deviceKey(), r.deviceId); reconnect(); keepScan(r.deviceId); } else post("/api/device/unpair", { deviceId: r.deviceId });
+  if (ok?.ok) { LS.set(deviceKey(), r.deviceId); reconnect(); keepScan(r.deviceId); } else if (r.deviceId !== have) post("/api/device/unpair", { deviceId: r.deviceId });   // never drop the device's own id
 }
 // A device with a new id has no app list on the server yet, so WhatsApp etc. can't be found on it: look at its apps now.
 function keepScan(id) { if (!(S?.scans || {})[id]) scanDevice().catch(() => {}); }
