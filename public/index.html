@@ -8,7 +8,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-512.png">
-<meta name="theme-color" content="#01060c">
+<meta name="theme-color" content="#01020d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="J.A.S.S.I">
@@ -17,8 +17,10 @@
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="memory.css">
+<link rel="stylesheet" href="holo.css">
 </head>
 <body class="idle">
+<canvas id="holo" aria-hidden="true"></canvas>
 <canvas id="field" aria-hidden="true"></canvas>
 <div class="scan" aria-hidden="true"></div>
 
@@ -59,7 +61,8 @@
 
 <main class="grid">
   <!-- LEFT -->
-  <section class="col left">
+  <section class="col left" id="sheet-l" aria-label="Your apps, schedule, diary and money">
+    <div class="sheet-h">Your world</div><button type="button" class="sheet-x" aria-label="Close">✕</button>
     <div class="panel grow tabbed" id="panel-tabs">
       <div class="ltabs" role="tablist" aria-label="Your apps, schedule and diary">
         <button type="button" role="tab" class="ltab" id="tab-btn-apps" data-tab="apps" aria-controls="tab-apps" aria-selected="true">Your apps</button>
@@ -88,7 +91,7 @@
       </div>
     </div>
     <div class="panel" id="panel-money">
-      <h2><span>01</span>Money</h2>
+      <h2>Money</h2>
       <div class="money">
         <svg viewBox="0 0 120 120" class="gauge">
           <circle cx="60" cy="60" r="50" class="g-bg"/>
@@ -112,60 +115,43 @@
   <!-- CENTER -->
   <section class="col center">
     <div class="reactor-wrap">
-      <svg id="reactor" viewBox="0 0 400 400" role="button" tabindex="0" aria-label="Talk to J.A.S.S.I">
-        <defs>
-          <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
-            <stop offset="25%" stop-color="var(--c1)" stop-opacity=".95"/>
-            <stop offset="60%" stop-color="var(--c2)" stop-opacity=".35"/>
-            <stop offset="100%" stop-color="var(--c2)" stop-opacity="0"/>
-          </radialGradient>
-          <filter id="blur6"><feGaussianBlur stdDeviation="6"/></filter>
-        </defs>
-        <circle cx="200" cy="200" r="196" class="r-halo"/>
-        <g class="spin s60"><circle cx="200" cy="200" r="188" class="r-ticks"/></g>
-        <g class="spin s24 rev"><circle cx="200" cy="200" r="172" class="r-arcs"/></g>
-        <g class="spin s40"><circle cx="200" cy="200" r="158" class="r-thin"/><g id="segs"></g></g>
-        <g class="spin s16 rev"><circle cx="200" cy="200" r="128" class="r-thick"/></g>
-        <g class="spin s9"><circle cx="200" cy="200" r="112" class="r-dash"/></g>
-        <g id="bars"></g>
-        <circle cx="200" cy="200" r="92" class="r-inner"/>
-        <g class="core">
-          <circle cx="200" cy="200" r="78" fill="url(#coreGlow)" filter="url(#blur6)" class="core-glow"/>
-          <polygon class="hex" points="200,150 243,175 243,225 200,250 157,225 157,175"/>
-          <polygon class="hex2" points="200,166 229,183 229,217 200,234 171,217 171,183"/>
-          <circle cx="200" cy="200" r="22" class="core-dot"/>
-        </g>
-      </svg>
-      <div class="state" id="state">Ready</div>
+      <div id="reactor" role="button" tabindex="0" aria-label="Talk to J.A.S.S.I"><svg aria-hidden="true"><g id="segs"></g><g id="bars"></g></svg></div>
+      <div class="callout" aria-live="polite"><i></i><div><div class="state" id="state">Ready</div><div class="meter"><b></b></div></div></div>
     </div>
+    <button type="button" class="tick" id="tick" title="Open activity"><b></b><span></span></button>
 
     <div class="talk">
+      <div id="greet" aria-hidden="true"><b></b><span>J.A.S.S.I is with you</span></div>
       <div class="heard" id="heard"><span class="hint">Tap the core or press <kbd>Space</kbd> and talk. Or type below.</span></div>
       <div class="reply" id="reply"></div>
+      <canvas id="wave" aria-hidden="true"></canvas>
       <form class="cmd" id="cmd" autocomplete="off">
         <button type="button" class="mic" id="mic" title="Talk (or press Space)" aria-label="Talk"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z" fill="currentColor"/></svg></button>
         <input id="cmd-in" placeholder="Tell me what to do…" aria-label="Tell me what to do">
         <label class="sim" title="Sends your typed words one by one, like speech, so safe steps start before you finish"><input type="checkbox" id="sim" checked><span>Act as I type</span></label>
-        <button class="go" type="submit" title="Do it (Enter)">Go</button>
+        <button class="go" type="submit" title="Do it (Enter)" aria-label="Do it"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M12 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </form>
     </div>
+  </section>
+
+  <!-- RIGHT -->
+  <section class="col right" id="sheet-r" aria-label="What J.A.S.S.I is doing">
+    <div class="sheet-h">Activity</div><button type="button" class="sheet-x" aria-label="Close">✕</button>
     <div class="stats">
       <div><b id="st-early">0</b><span>done before you finished</span></div>
       <div><b id="st-speed">–</b><span>average action time</span></div>
       <div><b id="st-actions">0</b><span>actions today</span></div>
       <div><b id="st-blocked">0</b><span>stopped by the guard</span></div>
     </div>
-  </section>
-
-  <!-- RIGHT -->
-  <section class="col right">
     <div class="panel grow" id="panel-feed">
-      <h2><span>02</span>What I'm doing</h2>
+      <h2>What I'm doing</h2>
       <ol id="feed" class="feed"></ol>
     </div>
   </section>
 </main>
+<button type="button" class="edge l" id="sheet-l-btn" aria-controls="sheet-l" aria-expanded="false" title="Your apps, schedule, diary and money">Your world</button>
+<button type="button" class="edge r" id="sheet-r-btn" aria-controls="sheet-r" aria-expanded="false" title="What J.A.S.S.I is doing">Activity<i id="sheet-r-count" hidden></i></button>
+<div id="sheet-scrim" aria-hidden="true"></div>
 
 <!-- approval -->
 <div id="ok" class="overlay" hidden>
@@ -244,6 +230,7 @@
 </div>
 
 <div id="toasts"></div>
+<script type="module" src="holo.js"></script>
 <script type="module" src="app.js"></script>
 <script type="module" src="memory.js"></script>
 </body>
