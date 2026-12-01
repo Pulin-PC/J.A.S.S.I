@@ -3,6 +3,7 @@
 // never sent to a caller, logged, or put in an error. Callers are checked first: signed in AND approved.
 //   POST /voice-agent/pass   {textOnly?}  -> {ok, token} (voice, WebRTC) or {ok, signedUrl} (text only)
 //   POST /voice-agent/cost   {id}         -> {ok, pending} or {ok, credits, seconds, perMinute, left}
+//   POST /voice-agent/voice               -> {ok, voice}  the agent's voice id, for spoken replies outside a call
 // Each person may open USER_CAP calls a day and everyone together TOTAL_CAP, so nobody can drain the credits.
 const SB = Deno.env.get("SUPABASE_URL")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? (() => { try { return JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default ?? ""; } catch { return ""; } })();
@@ -57,6 +58,12 @@ Deno.serve(async (req: Request) => {
       const r = await el(`/convai/conversation/token?agent_id=${id}`, key);
       const d = await r.json().catch(() => ({}));
       return r.ok && d.token ? json(200, { ok: true, token: d.token }) : json(502, { ok: false, error: "failed" });
+    }
+    if (what === "voice") {   // the agent's voice (set in the ElevenLabs dashboard), so spoken replies sound the same
+      const r = await el(`/convai/agents/${encodeURIComponent(agent)}`, key);
+      const d = await r.json().catch(() => ({}));
+      const voice = d?.conversation_config?.tts?.voice_id;
+      return r.ok && voice ? json(200, { ok: true, voice }) : json(502, { ok: false, error: "failed" });
     }
     if (what === "cost") {
       const id = String(b.id ?? "");

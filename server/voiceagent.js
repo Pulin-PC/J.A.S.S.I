@@ -80,7 +80,34 @@ const fail = (error, say) => ({ ok: false, error, say: say || SAY[error] || "Ele
 //   Without it (everyone's installed app): the pass comes from J.A.S.S.I's cloud (supabase/functions/voice-agent),
 //   for signed-in, approved people, on the one shared agent.
 export function makeVoiceAgent({ key = "", file, account = null, fetcher = (...a) => fetch(...a), env = process.env }) {
-  return key ? localAgent({ key, file, fetcher, env }) : cloudAgent({ account, fetcher });
+  const agent = key ? localAgent({ key, file, fetcher, env }) : cloudAgent({ account, fetcher });
+  const speak = makeSpeak({ account, fetcher, voiceOf: agent.voice });
+  const route = (name, body) => (name === "speak" ? speak(body) : agent.route(name, body));
+  return { ...agent, speak, route };
+}
+
+// J.A.S.S.I's spoken replies outside a live call, in the agent's own voice: ElevenLabs text-to-speech through
+// J.A.S.S.I's cloud (supabase/functions/voice, /voice/speak), as the signed-in person. -> { ok, audio: base64 mp3 }
+// Base64 in JSON, so it also reaches the phone over the relay.
+export const MAX_SPEAK = 600;
+function makeSpeak({ account, fetcher, voiceOf }) {
+  let voice = { id: "", at: 0 };
+  return async function speak({ text = "" } = {}) {
+    text = String(text || "").trim().slice(0, MAX_SPEAK);
+    if (!text) return fail("failed", "Nothing to say.");
+    if (!account?.signedIn) return fail("sign_in");
+    if (Date.now() - voice.at > 10 * 60e3) { const v = await voiceOf().catch(() => null); voice = { id: v?.ok ? v.voice : voice.id, at: Date.now() }; }
+    let tok;
+    try { tok = await account.token(); } catch { return fail("sign_in"); }
+    let res;
+    try { res = await fetcher(`${account.url}/functions/v1/voice/speak`, { method: "POST", headers: { apikey: account.key, authorization: "Bearer " + tok, "content-type": "application/json" }, body: JSON.stringify({ text, ...(voice.id ? { voice: voice.id } : {}) }), signal: AbortSignal.timeout(20000) }); }
+    catch { return fail("unreachable"); }
+    if (res.status === 401) return fail("sign_in");
+    if (res.status === 403) return fail("not_approved");
+    if (!res.ok) return fail("failed", "The voice didn't come back.");
+    const audio = Buffer.from(await res.arrayBuffer()).toString("base64");
+    return audio ? { ok: true, audio } : fail("failed", "The voice didn't come back.");
+  };
 }
 
 function localAgent({ key, file, fetcher, env }) {
@@ -134,8 +161,16 @@ function localAgent({ key, file, fetcher, env }) {
     const left = sub.ok && Number.isFinite(sub.data.character_limit - sub.data.character_count) ? sub.data.character_limit - sub.data.character_count : null;
     return { ok: true, credits, seconds, perMinute: seconds >= 5 ? Math.round(credits / seconds * 60) : null, left };
   }
+  // The agent's voice (set in the ElevenLabs dashboard), so spoken replies outside a call sound the same.
+  async function voice() {
+    const a = await setup();
+    if (!a.ok) return a;
+    const r = await el("GET", `/convai/agents/${encodeURIComponent(a.agentId)}`);
+    const id = r.ok ? r.data?.conversation_config?.tts?.voice_id : "";
+    return id ? { ok: true, voice: id } : r.ok ? fail("failed") : r;
+  }
   const route = (name, body) => (name === "pass" ? pass(body) : name === "cost" ? cost(body) : Promise.resolve(fail("failed", "No such route.")));
-  return { setup, pass, cost, route };
+  return { setup, pass, cost, voice, route };
 }
 
 // Everyone's installed app: ask J.A.S.S.I's cloud, as the signed-in person. Same answers as the local one.
@@ -155,5 +190,5 @@ function cloudAgent({ account, fetcher }) {
     return data;
   }
   const route = (name, body) => (name === "pass" || name === "cost" ? ask(name, name === "pass" ? { textOnly: !!body?.textOnly } : { id: String(body?.id || "") }) : Promise.resolve(fail("failed", "No such route.")));
-  return { pass: b => route("pass", b), cost: b => route("cost", b), route };
+  return { pass: b => route("pass", b), cost: b => route("cost", b), voice: () => ask("voice", {}), route };
 }

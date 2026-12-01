@@ -82,6 +82,7 @@ const relayApi = async (method, pathname, body, headers, query) => {
   const out = obj => ({ status: 200, type: "application/json", body: JSON.stringify(obj) });
   if (pathname === "/api/access" && method === "GET") return out(await access.list());
   if (pathname === "/api/access/decide" && method === "POST") { let b = {}; try { b = JSON.parse(body || "{}"); } catch {} return out(await access.decide(b.user_id, b.approve === true)); }
+  if (method === "POST" && isVoiceRoute(pathname)) return out(await voiceRoute(pathname, body));   // J.A.S.S.I's voice on the phone
   return api(method, pathname, body, headers, query);
 };
 relay = makeRelay({ account, api: relayApi, log: m => console.log("  [relay]", m),
@@ -112,16 +113,16 @@ const readBytes = (req, max) => new Promise(r => { const parts = []; let n = 0; 
 
 // The same page rules the hosted site sent: only our own scripts, no framing, no sniffing.
 const SECURITY_HEADERS = {
-  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.elevenlabs.io wss://*.elevenlabs.io; media-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
   "x-frame-options": "DENY",
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
-// The live voice agent test page (public/voice-agent.html, server/voiceagent.js). ElevenLabs runs the call, so that
-// one page, and no other, may also reach ElevenLabs. The dashboard's own rules above stay exactly as they are.
+// J.A.S.S.I's voice: live ElevenLabs calls and the spoken replies (server/voiceagent.js, public/live.js).
 const voiceAgent = (await import("./voiceagent.js")).makeVoiceAgent({ key: process.env.ELEVENLABS_API_KEY || "", file: path.join(DATA, "voice-agent.json"), account });
-const VOICE_AGENT_CSP = SECURITY_HEADERS["content-security-policy"].replace("connect-src 'self'", "connect-src 'self' https://*.elevenlabs.io wss://*.elevenlabs.io; media-src 'self' blob:; worker-src 'self' blob:");
+const voiceRoute = async (pathname, body) => { let b = {}; try { b = JSON.parse(body || "{}"); } catch {} return voiceAgent.route(pathname === "/api/speak" ? "speak" : pathname.slice("/api/voice-agent/".length), b); };
+const isVoiceRoute = p => p === "/api/speak" || p.startsWith("/api/voice-agent/");
 
 // Only this dashboard and local apps may use the API: a web page you visit must not drive J.A.S.S.I on your computer.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -144,7 +145,6 @@ function stream(req, res, bus, hello, viewer = {}) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
-  if (url.pathname === "/voice-agent.html") res.setHeader("content-security-policy", VOICE_AGENT_CSP);   // the live voice test page only
   const send = r => { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); res.end(r.body); };
   const json = (status, obj) => send({ status, type: "application/json", body: JSON.stringify(obj) });
   try {
@@ -183,10 +183,7 @@ const server = http.createServer(async (req, res) => {
       try { return json(200, { ok: true, text: await voice.transcribe(audio) }); }
       catch (e) { return json(e.status || 502, { ok: false, error: e.code || "failed" }); }
     }
-    if (url.pathname.startsWith("/api/voice-agent/") && req.method === "POST") {   // the live voice test page: a pass for a call, what a call cost
-      let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
-      return json(200, await voiceAgent.route(url.pathname.slice("/api/voice-agent/".length), b));
-    }
+    if (isVoiceRoute(url.pathname) && req.method === "POST") return json(200, await voiceRoute(url.pathname, await readBody(req)));   // a live call's pass, a spoken reply
     if (url.pathname === "/api/google/disconnect" && req.method === "POST") {
       let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
       return json(200, google ? await google.disconnect(b.which) : { ok: true });

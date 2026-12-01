@@ -143,3 +143,20 @@ test("the agent's settings: one client tool that always answers, Hindi allowed, 
   assert.equal(TOOL.tool_config.type, "client");
   assert.equal(TOOL.tool_config.expects_response, true);
 });
+
+test("spoken replies: the agent's own voice through the cloud, as base64 so the phone link can carry it", async () => {
+  const calls = [];
+  const fetcher = async (url, o) => {
+    calls.push({ url, body: JSON.parse(o.body) });
+    if (url.endsWith("/voice-agent/voice")) return { ok: true, status: 200, json: async () => ({ ok: true, voice: "v_agent" }) };
+    return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+  };
+  const va = makeVoiceAgent({ key: "", file: tmp(), account: signedIn, fetcher });
+  assert.deepEqual(await va.route("speak", { text: "Hello there" }), { ok: true, audio: "AQID" });
+  assert.equal(calls[1].url, "https://sb.example/functions/v1/voice/speak");
+  assert.deepEqual(calls[1].body, { text: "Hello there", voice: "v_agent" });
+  await va.speak({ text: "x".repeat(5000) });
+  assert.equal(calls.at(-1).body.text.length, 600);                       // long replies are cut, never sent whole
+  assert.equal(calls.filter(c => c.url.endsWith("/voice")).length, 1);    // the voice is looked up once, then kept
+  assert.equal((await makeVoiceAgent({ file: tmp() }).speak({ text: "hi" })).error, "sign_in");
+});
