@@ -92,6 +92,7 @@ function liveUtterance() {
 }
 const live = createLive({
   post,
+  keyterms: () => (S?.contacts || []).flatMap(c => [c.name, ...(c.aliases || [])]).filter(n => n && n.length < 40),   // names Scribe should spell right
   busy: () => !!pendingOk || document.body.classList.contains("thinking") || document.body.classList.contains("speaking"),
   onPartial(text) {
     if (saying || live.speaking) {

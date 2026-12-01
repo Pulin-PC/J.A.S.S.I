@@ -11,7 +11,8 @@ const SDK_URL = "vendor/elevenlabs/client.js";
 const SCRIBE_WORKLET = "vendor/elevenlabs/worklets/scribeAudioProcessor.js";
 export const QUIET_MS = 30000;
 // Listening: Scribe's realtime model, and the turn ends after this much silence (short: snappy, like a person).
-export const EARS = { modelId: "scribe_v2_realtime", vadSilenceThresholdSecs: 0.7 };
+// English first: Hindi words come out in English letters, never Devanagari; people's names are given as key terms.
+export const EARS = { modelId: "scribe_v2_realtime", vadSilenceThresholdSecs: 0.7, languageCode: "en" };
 // Talking: the fastest ElevenLabs voice model, raw audio played as it arrives.
 export const MOUTH = { model: "eleven_flash_v2_5", rate: 24000 };
 const abs = p => new URL(p, location.href).href;
@@ -36,9 +37,9 @@ function createMouth(post) {
   const fresh = p => p && Date.now() - p.at < 12 * 60e3;   // passes last 15 minutes
   const fetchPass = () => post("/api/voice-agent/say", {}).then(r => (r?.ok && r.token && r.voice ? { ...r, at: Date.now() } : null)).catch(() => null);
   async function pass() { const p = fresh(spare) ? spare : await fetchPass(); spare = null; fetchPass().then(n => { spare = n; }); return p; }
-  const INIT = JSON.stringify({ text: " ", voice_settings: { stability: 0.5, similarity_boost: 0.8, speed: 1.05 }, generation_config: { chunk_length_schedule: [50, 90, 120, 150] } });
+  const INIT = JSON.stringify({ text: " ", voice_settings: { stability: 0.6, similarity_boost: 0.85, style: 0, use_speaker_boost: true, speed: 1 }, generation_config: { chunk_length_schedule: [50, 90, 120, 150] } });
   function open(p) {
-    const ws = new WebSocket(`wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(p.voice)}/stream-input?model_id=${MOUTH.model}&output_format=pcm_${MOUTH.rate}&auto_mode=true&inactivity_timeout=60&single_use_token=${encodeURIComponent(p.token)}`);
+    const ws = new WebSocket(`wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(p.voice)}/stream-input?model_id=${MOUTH.model}&output_format=pcm_${MOUTH.rate}&auto_mode=true&language_code=en&inactivity_timeout=60&single_use_token=${encodeURIComponent(p.token)}`);
     const c = { ws, at: Date.now() };
     c.opened = new Promise((ok, no) => { ws.onopen = () => { ws.send(INIT); ok(); }; ws.onerror = () => no(new Error("ws")); ws.onclose = () => no(new Error("closed")); });
     c.opened.catch(() => { if (ready === c) ready = null; });
@@ -115,7 +116,8 @@ export function createLive(hooks) {
       const E = SDK.RealtimeEvents;
       const c = SDK.Scribe.connect({
         token: pass.token, modelId: EARS.modelId, commitStrategy: SDK.CommitStrategy.VAD, vadSilenceThresholdSecs: EARS.vadSilenceThresholdSecs,
-        keyterms: ["Jassi"],
+        languageCode: EARS.languageCode,
+        keyterms: [...new Set(["Jassi", ...(hooks.keyterms?.() || [])])].slice(0, 50),
         microphone: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, workletPaths: { scribeAudioProcessor: abs(SCRIBE_WORKLET) } },
       });
       await new Promise((ok, fail) => {
