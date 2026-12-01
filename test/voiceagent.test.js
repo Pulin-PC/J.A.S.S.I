@@ -160,3 +160,20 @@ test("spoken replies: the agent's own voice through the cloud, as base64 so the 
   assert.equal(calls.filter(c => c.url.endsWith("/voice")).length, 1);    // the voice is looked up once, then kept
   assert.equal((await makeVoiceAgent({ file: tmp() }).speak({ text: "hi" })).error, "sign_in");
 });
+
+test("listening and speaking passes: one-use ElevenLabs tokens, from the key here or from the cloud", async () => {
+  const { calls, fetcher } = eleven({ ...OK,
+    "POST /single-use-token/realtime_scribe": { status: 200, body: { token: "sutkn_listen" } },
+    "POST /single-use-token/tts_websocket": { status: 200, body: { token: "sutkn_say" } },
+    "GET /convai/agents/agent_1": { status: 200, body: { conversation_config: { tts: { voice_id: "v_jassi" } } } } });
+  const file = tmp();
+  fs.writeFileSync(file, JSON.stringify({ agentId: "agent_1", toolId: "tool_1" }));
+  const va = makeVoiceAgent({ key: "k", file, fetcher, env: {} });
+  assert.deepEqual(await va.route("listen"), { ok: true, token: "sutkn_listen" });
+  assert.deepEqual(await va.route("say"), { ok: true, token: "sutkn_say", voice: "v_jassi" });   // the voice set on the agent
+  assert.ok(calls.every(c => c.key === "k"));
+  const c = cloud(200, { ok: true, token: "sutkn_cloud" });
+  assert.deepEqual(await makeVoiceAgent({ file: tmp(), account: signedIn, fetcher: c.fetcher }).route("listen"), { ok: true, token: "sutkn_cloud" });
+  assert.equal(c.calls[0].url, "https://sb.example/functions/v1/voice-agent/listen");
+  assert.equal((await makeVoiceAgent({ file: tmp(), account: signedIn, fetcher: cloud(429, { ok: false }).fetcher }).route("listen")).error, "limit");
+});

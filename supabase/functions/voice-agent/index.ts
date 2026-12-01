@@ -4,6 +4,9 @@
 //   POST /voice-agent/pass   {textOnly?}  -> {ok, token} (voice, WebRTC) or {ok, signedUrl} (text only)
 //   POST /voice-agent/cost   {id}         -> {ok, pending} or {ok, credits, seconds, perMinute, left}
 //   POST /voice-agent/voice               -> {ok, voice}  the agent's voice id, for spoken replies outside a call
+//   POST /voice-agent/listen              -> {ok, token}  a one-use pass for Scribe live speech-to-text (counts as a call)
+//   POST /voice-agent/say                 -> {ok, token, voice}  a one-use pass for streaming text-to-speech
+// listen/say use the voice key (speech-to-text + text-to-speech, public.voice_key()); the rest use the agents key.
 // Each person may open USER_CAP calls a day and everyone together TOTAL_CAP, so nobody can drain the credits.
 const SB = Deno.env.get("SUPABASE_URL")!;
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? (() => { try { return JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default ?? ""; } catch { return ""; } })();
@@ -33,6 +36,25 @@ async function caller(req: Request): Promise<{ user?: string; error?: string; st
   const id = u.ok ? (await u.json())?.id : "";
   return id ? { user: id } : { error: "sign_in" };
 }
+// The speech key (speech-to-text + text-to-speech), the same one the "voice" function uses.
+let vkCached = "", vkAt = 0;
+async function voiceKey() {
+  if (vkCached && Date.now() - vkAt < 5 * 60_000) return vkCached;
+  const r = await svc("voice_key");
+  const k = r.ok ? await r.json() : "";
+  if (typeof k !== "string" || !k) throw new Error("no key");
+  vkCached = k; vkAt = Date.now();
+  return k;
+}
+// The voice set on the agent in the ElevenLabs dashboard (one place to change J.A.S.S.I's voice), kept 10 minutes.
+let voiceCached = "", voiceAt = 0;
+async function agentVoice(key: string, agent: string) {
+  if (voiceCached && Date.now() - voiceAt < 10 * 60_000) return voiceCached;
+  const r = await el(`/convai/agents/${encodeURIComponent(agent)}`, key);
+  const d = await r.json().catch(() => ({}));
+  if (r.ok && d?.conversation_config?.tts?.voice_id) { voiceCached = d.conversation_config.tts.voice_id; voiceAt = Date.now(); }
+  return voiceCached;
+}
 const el = (path: string, key: string) => fetch(EL + path, { headers: { "xi-api-key": key }, signal: AbortSignal.timeout(15000) });
 
 Deno.serve(async (req: Request) => {
@@ -58,6 +80,18 @@ Deno.serve(async (req: Request) => {
       const r = await el(`/convai/conversation/token?agent_id=${id}`, key);
       const d = await r.json().catch(() => ({}));
       return r.ok && d.token ? json(200, { ok: true, token: d.token }) : json(502, { ok: false, error: "failed" });
+    }
+    if (what === "listen" || what === "say") {
+      if (what === "listen") {
+        const allowed = await (await svc("voice_agent_charge", { p_user: who.user, p_user_cap: USER_CAP, p_total_cap: TOTAL_CAP })).json().catch(() => false);
+        if (allowed !== true) return json(429, { ok: false, error: "limit" });
+      }
+      const vk = await voiceKey();
+      const r = await fetch(`${EL}/single-use-token/${what === "listen" ? "realtime_scribe" : "tts_websocket"}`, { method: "POST", headers: { "xi-api-key": vk }, signal: AbortSignal.timeout(10000) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.token) return json(502, { ok: false, error: "failed" });
+      if (what === "listen") return json(200, { ok: true, token: d.token });
+      return json(200, { ok: true, token: d.token, voice: await agentVoice(key, agent) });
     }
     if (what === "voice") {   // the agent's voice (set in the ElevenLabs dashboard), so spoken replies sound the same
       const r = await el(`/convai/agents/${encodeURIComponent(agent)}`, key);

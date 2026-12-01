@@ -39,8 +39,9 @@ function beep(freqs, dur = .07, type = "sine", vol = .05) {
 const sfx = { fire: () => beep([1320, 1760], .05), ok: () => beep([880, 1320], .08), no: () => beep([220, 160], .12, "square", .03), alert: () => beep([660, 990, 660], .1, "triangle", .06), ring: () => beep([880, 0, 880, 0, 880], .15, "square", .04) };
 
 // ================================================================ talk back: J.A.S.S.I's ElevenLabs voice
-// Every spoken reply is ElevenLabs (the same voice as live calls), fetched through this computer from J.A.S.S.I's
-// cloud (server/voiceagent.js speak). While a live call is open the call itself does the talking.
+// Every spoken reply is ElevenLabs streaming text-to-speech (public/live.js): it starts on the first chunk. If the
+// stream can't start, the whole clip comes through this computer instead (/api/speak). In a call the mic stays open,
+// and talking over J.A.S.S.I cuts it off.
 // What J.A.S.S.I is saying right now, for the event log: how it ended, and how much of it you heard first.
 let saying = null, sayAudio = null;
 function spoke(how) {
@@ -50,18 +51,30 @@ function spoke(how) {
   trace("speech_end", { how, ms: Math.round(performance.now() - s.t0), chars: s.text.length, heard_chars: how === "done" ? s.text.length : s.char, voice: s.voice });
 }
 // Stop talking. "cut" means you stopped it (you started talking, tapped, or said stop); "replaced" means J.A.S.S.I said something new.
-function hush(how = "cut") { spoke(how); const a = sayAudio; sayAudio = null; try { a?.pause(); } catch {} }
-async function speak(text) {
-  if (!talkBack || !text || live.active) return void talkDone();
+function hush(how = "cut") { spoke(how); live.stopSaying(); const a = sayAudio; sayAudio = null; try { a?.pause(); } catch {} }
+const afterTalk = () => { if (document.body.classList.contains("speaking")) setMode(live.active ? "listening" : "idle"); talkDone(); };
+function speak(text) {
+  if (!talkBack || !text) return void talkDone();
   const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi").slice(0, 600);
   hush("replaced");
   lastSaid = { text: clean, at: performance.now() };
   const mine = saying = { text: clean, t0: performance.now(), char: null, voice: "elevenlabs" };
   trace("said", { text: clean, voice: "elevenlabs", after_heard_ms: cur?.tEnd ? Math.round(performance.now() - cur.tEnd) : null });
+  live.say(clean, {
+    onStart() { if (saying === mine) mine.t0 = performance.now(); setMode("speaking"); bubble({ state: "speaking" }); },
+    onEnd(how) {
+      if (how === "failed" && saying === mine) return void speakClip(clean, mine);
+      if (saying === mine) spoke(how);
+      if (how !== "cut") afterTalk();
+    },
+  });
+}
+// The fallback: the whole clip through this computer, played when it arrives.
+async function speakClip(clean, mine) {
   const r = await post("/api/speak", { text: clean }).catch(() => null);
-  if (saying !== mine) return;                                   // something newer was said, or you cut it off
+  if (saying !== mine) return;
   let audio = null;
-  const end = how => { if (saying === mine) spoke(how); if (audio && sayAudio === audio) sayAudio = null; if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); };
+  const end = how => { if (saying === mine) spoke(how); if (audio && sayAudio === audio) sayAudio = null; afterTalk(); };
   if (!r?.ok || !r.audio) return end("failed");   // no voice right now: the words are on screen
   audio = sayAudio = new Audio("data:audio/mpeg;base64," + r.audio);
   audio.onplaying = () => { if (saying === mine) mine.t0 = performance.now(); setMode("speaking"); bubble({ state: "speaking" }); };
@@ -70,33 +83,41 @@ async function speak(text) {
   audio.play().catch(() => end("failed"));
 }
 
-// The live call (public/live.js): the mic button, Space, the bubble and "Jassi" open it.
+// The conversation (public/live.js): the mic button, Space, the bubble and "Jassi" open it. Scribe's words go into
+// the same engine as before (public/app.js Utterance): clear commands fire mid-sentence, the rest goes to the brain.
+const wordCount = t => String(t || "").trim().split(/\s+/).filter(Boolean).length;
+function liveUtterance() {
+  if (!cur || cur.ended || cur.source !== "live") { seenWords.clear(); cur = new Utterance("live"); }
+  return cur;
+}
 const live = createLive({
-  post, state: () => S, refresh: () => refresh(), onReport: r => showReport(r),
-  name: () => String(S?.me?.name || "").split(" ")[0],
-  openLink: (url, r) => openLink(url, r, !!r?.go),
-  onUser(text) {
-    trace("heard", { text, source: "voice", engine: "elevenlabs", platform: native?.platform || "web" });
-    $("#heard").textContent = text; bubble({ text, who: "you" });
-    const ok = okWord(text);
-    if (ok === null) return false;
-    answerOk(ok);   // "yes" / "no" while a "Needs your OK" card waits: the answer, never a new command
-    return true;
+  post,
+  busy: () => !!pendingOk || document.body.classList.contains("thinking") || document.body.classList.contains("speaking"),
+  onPartial(text) {
+    if (saying || live.speaking) {
+      if (wordCount(text) < 2 || ownVoice(text)) return;   // its own voice coming back, or a cough: keep talking
+      hush("cut");                                       // you started talking over J.A.S.S.I: it stops
+    }
+    setMode("listening");
+    bubble({ text, who: "you" });
+    liveUtterance().onText(text, false);
   },
-  onAgent(text) { lastSaid = { text, at: performance.now() }; trace("said", { text, voice: "elevenlabs-live" }); reply(text); },
+  onFinal(text) {
+    if (ownVoice(text)) return;
+    trace("heard_line", { text, engine: "scribe", platform: native?.platform || "web" });
+    liveUtterance().onText(text, true);
+  },
   onMode(m) {
     if (m === "connecting") { setMode("listening"); $("#heard").innerHTML = `<span class="hint">Connecting…</span>`; bubble({ visible: true, state: "listening" }); return; }
-    if (m === "listening" && $("#heard .hint")?.textContent === "Connecting…") $("#heard").innerHTML = `<span class="hint">Listening… just talk, and cut in any time.</span>`;
-    setMode(m === "idle" ? "idle" : m);
-    bubble({ state: m === "idle" ? "sleep" : m });
+    if (m === "listening") { if ($("#heard .hint")) $("#heard").innerHTML = `<span class="hint">Listening… just talk, and cut in any time.</span>`; if (!document.body.classList.contains("speaking")) setMode("listening"); bubble({ state: "listening" }); return; }
+    if (!document.body.classList.contains("speaking") && !document.body.classList.contains("thinking")) setMode("idle");
+    bubble({ state: "sleep" });
   },
-  onLevel: v => document.documentElement.style.setProperty("--lvl", Math.min(1, v).toFixed(3)),
   onEnd(why) {
     document.documentElement.style.setProperty("--lvl", 0);
     if ($("#heard .hint")) $("#heard").innerHTML = HINT;
     trace("live_end", { why });
     if (handsFree && ear.supported) startHandsFree(); else bubble({ state: "sleep" });
-    refresh();
   },
   onError(title, body, code) { toast(title, body); if (code === "sign_in" && S?.host === "node") showAccountGate(); },
 });
@@ -469,7 +490,6 @@ function onAction(e) {
 let pendingOk = null;
 function showOk(a) {
   pendingOk = { ...a, endsAt: Date.now() + a.timeoutMs - 1000 };   // this device's clock: the server's may differ
-  live.okShown(a);
   $("#ok").hidden = false;
   document.body.classList.add(a.level === "fingerprint" ? "danger" : "alert");
   $("#ok-tag").textContent = a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK";
@@ -499,7 +519,6 @@ function hideOk() {
 }
 async function answerOk(yes) {
   if (!pendingOk) return;
-  live.touch();
   const id = pendingOk.id;
   const edits = yes && pendingOk.edit ? Object.fromEntries([...document.querySelectorAll("#ok-edit [data-k]")].map(i => [i.dataset.k, i.value])) : undefined;
   hideOk();
@@ -590,7 +609,6 @@ $("#btn-brief").onclick = () => runText("brief me", false);
 function runText(text, likeVoice = $("#sim").checked) {
   text = text.trim();
   if (!text) return;
-  if (live.active && live.type(text)) { $("#heard").textContent = text; return; }   // a live call is open: the voice answers it
   hush();
   seenWords.clear();
   cur = new Utterance(likeVoice ? "sim" : "typed");

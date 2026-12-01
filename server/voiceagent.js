@@ -169,8 +169,18 @@ function localAgent({ key, file, fetcher, env }) {
     const id = r.ok ? r.data?.conversation_config?.tts?.voice_id : "";
     return id ? { ok: true, voice: id } : r.ok ? fail("failed") : r;
   }
-  const route = (name, body) => (name === "pass" ? pass(body) : name === "cost" ? cost(body) : Promise.resolve(fail("failed", "No such route.")));
-  return { setup, pass, cost, voice, route };
+  // One-use passes the page opens ElevenLabs with directly (good for 15 minutes, one connection each), so the key
+  // never leaves this computer: "listen" for Scribe live speech-to-text, "say" for streaming text-to-speech.
+  async function listen() {
+    const r = await el("POST", "/single-use-token/realtime_scribe");
+    return r.ok && r.data.token ? { ok: true, token: r.data.token } : r.ok ? fail("failed") : r;
+  }
+  async function say() {
+    const [r, v] = await Promise.all([el("POST", "/single-use-token/tts_websocket"), voice().catch(() => null)]);
+    return r.ok && r.data.token ? { ok: true, token: r.data.token, voice: v?.ok ? v.voice : "" } : r.ok ? fail("failed") : r;
+  }
+  const route = (name, body) => (name === "pass" ? pass(body) : name === "cost" ? cost(body) : name === "listen" ? listen() : name === "say" ? say() : Promise.resolve(fail("failed", "No such route.")));
+  return { setup, pass, cost, voice, listen, say, route };
 }
 
 // Everyone's installed app: ask J.A.S.S.I's cloud, as the signed-in person. Same answers as the local one.
@@ -189,6 +199,7 @@ function cloudAgent({ account, fetcher }) {
     if (!res.ok || !data.ok) return fail("failed", "Live voice couldn't start. Try again in a moment.");
     return data;
   }
-  const route = (name, body) => (name === "pass" || name === "cost" ? ask(name, name === "pass" ? { textOnly: !!body?.textOnly } : { id: String(body?.id || "") }) : Promise.resolve(fail("failed", "No such route.")));
-  return { pass: b => route("pass", b), cost: b => route("cost", b), voice: () => ask("voice", {}), route };
+  const route = (name, body) => (name === "pass" || name === "cost" ? ask(name, name === "pass" ? { textOnly: !!body?.textOnly } : { id: String(body?.id || "") })
+    : name === "listen" || name === "say" ? ask(name, {}) : Promise.resolve(fail("failed", "No such route.")));
+  return { pass: b => route("pass", b), cost: b => route("cost", b), voice: () => ask("voice", {}), listen: () => ask("listen", {}), say: () => ask("say", {}), route };
 }

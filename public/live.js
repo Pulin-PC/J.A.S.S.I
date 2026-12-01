@@ -1,179 +1,170 @@
-// J.A.S.S.I's voice: one live ElevenLabs call (ElevenLabs Agents). The mic button, Space, the bubble and "Jassi"
-// open it; ElevenLabs hears you, knows when you've finished, speaks, and stops when you cut in. The call closes
-// after 30 s of quiet, so quiet minutes aren't paid for.
-//
-// The voice model decides one thing: chat, or work. Work goes through its one tool (jassi_do), and what runs is the
-// words YOU said (never the model's wording), down the routes the typed box uses: a reflex step, Code Mode, or the
-// brain. So the guard sees exactly what it sees for typed commands, and text the model read can't become a command.
-// Works the same in the Mac and Windows windows, the Android app (through the phone link, public/relay.js) and a browser.
-import { Parser } from "./reflex.js";
-import { pickCommand, STILL_WORKING_MS, QUIET_MS } from "./voice-agent-core.js";
-
+// J.A.S.S.I's voice, as a natural conversation built from two ElevenLabs pieces (no ElevenLabs Agents):
+//   ears   Scribe, ElevenLabs' live speech-to-text. The mic streams to it; words come back while you talk
+//          (partials, which J.A.S.S.I's own parser acts on mid-sentence) and as a final line when you finish a turn.
+//   mouth  ElevenLabs streaming text-to-speech: the reply starts playing on its first chunk.
+// The mic stays open after J.A.S.S.I answers, so you can follow up without "Jassi", and speaking over J.A.S.S.I
+// cuts it off. The call closes after 30 s with nobody talking and nothing running.
+// Both connections go straight from this page to ElevenLabs with one-use passes from this computer
+// (/api/voice-agent/listen and /say): the key never reaches the page. Same in the Mac/Windows windows, the
+// Android app (passes come through the phone link, public/relay.js) and a browser.
 const SDK_URL = "vendor/elevenlabs/client.js";
-const WORKLETS = { rawAudioProcessor: "vendor/elevenlabs/worklets/rawAudioProcessor.js", audioConcatProcessor: "vendor/elevenlabs/worklets/audioConcatProcessor.js" };
+const SCRIBE_WORKLET = "vendor/elevenlabs/worklets/scribeAudioProcessor.js";
+export const QUIET_MS = 30000;
+// Listening: Scribe's realtime model, and the turn ends after this much silence (short: snappy, like a person).
+export const EARS = { modelId: "scribe_v2_realtime", vadSilenceThresholdSecs: 0.7 };
+// Talking: the fastest ElevenLabs voice model, raw audio played as it arrives.
+export const MOUTH = { model: "eleven_flash_v2_5", rate: 24000 };
 const abs = p => new URL(p, location.href).href;
 
-// The ElevenLabs code (1 MB) loads the first time you talk, not with the page.
+// The ElevenLabs code (1 MB) loads in the background soon after the page opens, not on the first tap.
 let sdk = null;
 function loadSdk() {
-  if (window.ElevenLabsClient?.Conversation) return Promise.resolve(window.ElevenLabsClient);
+  if (window.ElevenLabsClient?.Scribe) return Promise.resolve(window.ElevenLabsClient);
   return (sdk ||= new Promise((ok, fail) => {
     const s = document.createElement("script");
-    s.src = SDK_URL; s.onload = () => window.ElevenLabsClient?.Conversation ? ok(window.ElevenLabsClient) : fail(new Error("sdk"));
+    s.src = SDK_URL; s.onload = () => window.ElevenLabsClient?.Scribe ? ok(window.ElevenLabsClient) : fail(new Error("sdk"));
     s.onerror = () => { sdk = null; fail(new Error("sdk")); };
     document.head.appendChild(s);
   }));
 }
 
+// ---------------------------------------------------------------- the mouth: streaming text-to-speech
+// A speech connection is opened ahead of time and kept ready (up to a minute), so a reply only has to send its words:
+// no pass to fetch and no connection to open while you wait.
+function createMouth(post) {
+  let ac = null, spare = null, ready = null, playing = null;
+  const fresh = p => p && Date.now() - p.at < 12 * 60e3;   // passes last 15 minutes
+  const fetchPass = () => post("/api/voice-agent/say", {}).then(r => (r?.ok && r.token && r.voice ? { ...r, at: Date.now() } : null)).catch(() => null);
+  async function pass() { const p = fresh(spare) ? spare : await fetchPass(); spare = null; fetchPass().then(n => { spare = n; }); return p; }
+  const INIT = JSON.stringify({ text: " ", voice_settings: { stability: 0.5, similarity_boost: 0.8, speed: 1.05 }, generation_config: { chunk_length_schedule: [50, 90, 120, 150] } });
+  function open(p) {
+    const ws = new WebSocket(`wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(p.voice)}/stream-input?model_id=${MOUTH.model}&output_format=pcm_${MOUTH.rate}&auto_mode=true&inactivity_timeout=60&single_use_token=${encodeURIComponent(p.token)}`);
+    const c = { ws, at: Date.now() };
+    c.opened = new Promise((ok, no) => { ws.onopen = () => { ws.send(INIT); ok(); }; ws.onerror = () => no(new Error("ws")); ws.onclose = () => no(new Error("closed")); });
+    c.opened.catch(() => { if (ready === c) ready = null; });
+    return c;
+  }
+  const usable = c => c && Date.now() - c.at < 50e3 && c.ws.readyState <= 1;
+  async function prepare() {
+    if (usable(ready)) return;
+    const p = await pass();
+    if (p && !usable(ready)) ready = open(p);
+  }
+
+  function stop() { const p = playing; playing = null; p?.stop(); }
+  // say(text, {onStart, onEnd(how)}): how is "done", "cut" (stopped) or "failed" (nothing was heard).
+  async function say(text, { onStart, onEnd } = {}) {
+    stop();
+    const me = { stopped: false, sources: [], ws: null, started: false, ended: false };
+    const end = how => { if (me.ended) return; me.ended = true; if (playing === me) playing = null; onEnd?.(how); prepare().catch(() => {}); };
+    me.stop = () => { me.stopped = true; try { me.ws?.close(); } catch {} for (const s of me.sources) { try { s.stop(); } catch {} } end("cut"); };
+    playing = me;
+    try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== "running") await ac.resume(); } catch {}
+    if (!ac || ac.state !== "running") return end("failed");
+    let c = usable(ready) ? ready : null;
+    ready = null;
+    if (!c) { const p = await pass(); if (me.stopped) return; if (!p) return end("failed"); c = open(p); }
+    try { await c.opened; } catch { return me.stopped ? undefined : end("failed"); }
+    if (me.stopped) { try { c.ws.close(); } catch {} return; }
+    const ws = me.ws = c.ws;
+    let next = 0, last = null, finalSeen = false;
+    const done = () => { if (!finalSeen || me.stopped) return; if (!last) return end(me.started ? "done" : "failed"); last.onended = () => end("done"); };
+    ws.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (me.stopped) return;
+      if (m.audio) {
+        const bin = atob(m.audio), n = bin.length >> 1;
+        if (!n) return;
+        const buf = ac.createBuffer(1, n, MOUTH.rate), ch = buf.getChannelData(0);
+        for (let i = 0; i < n; i++) { const v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); ch[i] = (v > 32767 ? v - 65536 : v) / 32768; }
+        const src = ac.createBufferSource();
+        src.buffer = buf; src.connect(ac.destination);
+        const at = Math.max(ac.currentTime + 0.02, next);
+        src.start(at); next = at + buf.duration; last = src;
+        me.sources.push(src);
+        if (!me.started) { me.started = true; onStart?.(); }
+      }
+      if (m.isFinal) { finalSeen = true; done(); }
+    };
+    ws.onerror = () => { if (!me.started) end("failed"); };
+    ws.onclose = () => { finalSeen = true; done(); };
+    ws.send(JSON.stringify({ text: text.trim() + " ", try_trigger_generation: true }));
+    ws.send(JSON.stringify({ text: "" }));   // that's all: finish and close
+  }
+  return { say, stop, warm: () => prepare().catch(() => {}), get speaking() { return !!playing; } };
+}
+
+// ---------------------------------------------------------------- the ears: Scribe live speech-to-text
 /**
- * hooks: post(url, body) · state() -> server snapshot · openLink(url, r) · onUser(text) -> true if the page used it
- * (a spoken yes/no for a card) · onAgent(text) · onMode("connecting"|"listening"|"speaking"|"thinking") ·
- * onEnd(why) · onError(title, body) · name() -> the user's first name
+ * hooks: post(url, body) · onPartial(text) while you talk · onFinal(text) when you finish a turn ·
+ * onMode("connecting"|"listening"|"idle") · onEnd(why) · onError(title, body, code) ·
+ * busy() -> true while J.A.S.S.I is working, talking or waiting for your OK (the call stays open)
  */
 export function createLive(hooks) {
-  setTimeout(() => loadSdk().catch(() => {}), 2500);   // ready before the first tap: no 1 MB download while you wait
-  let conv = null, connecting = false, closing = "";
-  let heard = { text: "", used: true, made: false };   // what you said since the last task; `made` = a line this page sent itself
-  let askText = null;                                    // "Message Aditi" with no words: your next sentence is the message
-  let working = 0, lastActive = 0, okWaiter = null, quiet = null, mode = "idle";
-  const setMode = m => { mode = m; hooks.onMode?.(m); };
-  const parser = () => { const S = hooks.state?.(); return S ? new Parser(S.contacts || [], S.blocked || []) : new Parser(); };
+  const mouth = createMouth(hooks.post);
+  let conn = null, connecting = false, lastHeard = 0, quiet = null, closing = "";
+  setTimeout(() => { loadSdk().catch(() => {}); }, 2500);
 
-  async function askBrain(text) { const r = await hooks.post("/api/ask", { text }); if (r.report) hooks.onReport?.(r.report); return r.say || "Done."; }
-  async function runCommand(text) {
-    const plan = pickCommand(parser(), text, { askText, now: Date.now() });
-    askText = null;
-    const brainOn = !!hooks.state?.()?.brain?.on;
-    if (plan.kind === "say") return plan.say;
-    if (plan.kind === "ask_text") { askText = { to: plan.to, at: Date.now() }; return `Ask: "What should I say to ${plan.to}?" Their next sentence is the message.`; }
-    if (plan.kind === "brain") return askBrain(plan.text);
-    if (plan.kind === "run") {
-      const r = await hooks.post("/api/run", { steps: plan.steps });
-      for (const x of r.results || []) if (x.open) hooks.openLink?.(x.open, x);
-      const gap = (r.results || []).find(x => !x.ok && x.level === "need");
-      if (gap && brainOn) return askBrain(`${text}\n[J.A.S.S.I couldn't do "${gap.title || "one step"}" directly: ${gap.say} Work out what was meant and do it.]`);
-      return r.say || "Done.";
-    }
-    const r = await hooks.post("/api/step", { step: plan.step, early: false });
-    if (!r.ok && r.level === "need" && brainOn) return askBrain(`${text}\n[J.A.S.S.I couldn't do "${plan.step.clause}" directly: ${r.say} Work out what was meant and do it.]`);
-    if (r.ok && r.open) hooks.openLink?.(r.open, r);
-    if (r.ok && r.report) hooks.onReport?.(r.report);
-    return r.say || (r.ok ? "Done." : "That didn't work.");
-  }
-
-  // The voice model's one tool. It answers within a few seconds whatever happens: a task that takes longer, or one
-  // waiting for your yes on a "Needs your OK" card, reports "still working" now and its real result when it lands.
-  // A clear command (one the reflex parser understands, never one that needs the brain) starts as soon as your words
-  // arrive, like the typed box does; the tool call picks up the same run. Anything else waits for the model.
-  let early = null;   // { text, taken, done }
-  let typed = null;   // the last line typed into the call, which the call echoes back as a user message
-  function startEarly() {
-    const text = heard.text.trim();
-    if (!text || heard.used) return;
-    const plan = pickCommand(parser(), text, { askText, now: Date.now() });
-    if (plan.kind !== "step" && plan.kind !== "run") return;
-    const e = early = { text, taken: false, settled: false, done: runCommand(text).catch(() => "Something went wrong on this device while doing that.") };
-    working++; setMode("thinking");
-    // Finished before the model asked for it: it stays here (never run twice) for the tool call to pick up, and ends
-    // its own "working" so the screen doesn't stay on "Working" if the model just talks instead.
-    e.done.then(() => { e.settled = true; if (!e.taken) { working--; if (conv && !working && mode === "thinking") setMode("listening"); hooks.refresh?.(); } });
-  }
-  async function jassiDo() {
-    if (heard.made || heard.used || !heard.text.trim()) return "There is no new request from the user. Do not do anything; just answer them.";
-    const text = heard.text.trim();
-    heard.used = true;
-    const pre = early?.text === text ? early : null;
-    if (pre) { pre.taken = true; if (pre.settled) working++; } else working++;   // finish() below ends it once
-    early = null;
-    lastActive = Date.now();
-    setMode("thinking");
-    const done = pre ? pre.done : runCommand(text).catch(() => "Something went wrong on this device while doing that.");
-    const finish = () => { working--; lastActive = Date.now(); if (conv && !working && mode === "thinking") setMode("listening"); hooks.refresh?.(); };
-    const first = await Promise.race([
-      done.then(say => ({ say })),
-      new Promise(r => setTimeout(() => r({ wait: "This is taking a little longer. Tell the user you are still on it, in a few words. You will be told the result when it is ready." }), STILL_WORKING_MS)),
-      new Promise(r => { okWaiter = a => r({ wait: a.level === "fingerprint" ? `This needs the user's fingerprint: "${a.title}". Tell them to approve it on the screen.` : `A "Needs your OK" card is on the screen: "${a.title}". Ask the user to say yes or no, or tap the card. Do not say it is done.` }); }),
-    ]);
-    okWaiter = null;
-    if (first.say !== undefined) { finish(); return first.say; }
-    done.then(say => {
-      finish();
-      if (!conv) return;
-      // The result arrives after the tool already answered: hand it to the model, then nudge it to say so.
-      conv.sendContextualUpdate(`Result of the user's earlier request ("${text}"): ${say}`);
-      heard = { text: "", used: true, made: true };
-      conv.sendUserMessage("(The task has finished. Tell me the result in one short sentence.)");
-    });
-    return first.wait;
-  }
-
-  function onMessage(m) {
-    const who = m.role || (m.source === "ai" ? "agent" : "user");
-    lastActive = Date.now();
-    if (who !== "user") return void hooks.onAgent?.(m.message);
-    if (typed && m.message.trim() === typed.text && Date.now() - typed.at < 15000) { typed = null; return; }   // the call echoing what you typed
-    if (heard.made) { heard = { text: "", used: true, made: false }; return; }   // this page's own nudge, never a request
-    if (hooks.onUser?.(m.message)) { heard = { text: "", used: true, made: false }; return; }   // a spoken yes/no for a card
-    const fresh = heard.used;   // a new request (not more words added to one the model hasn't acted on yet)
-    heard = { text: fresh ? m.message : heard.text + " " + m.message, used: false, made: false };
-    if (fresh) startEarly();
-  }
-
-  async function start({ say = "" } = {}) {
-    if (conv || connecting) return;
-    connecting = true; setMode("connecting");
+  async function start({ wakeText = "" } = {}) {
+    if (conn || connecting) return true;
+    connecting = true; hooks.onMode?.("connecting");
+    mouth.warm();
     try {
-      const [SDK, pass] = await Promise.all([loadSdk(), hooks.post("/api/voice-agent/pass", {}).catch(() => ({ ok: false, say: "Your computer's J.A.S.S.I didn't answer." }))]);
-      if (!pass.ok) throw Object.assign(new Error(pass.error || "failed"), { say: pass.say, code: pass.error });
-      heard = { text: "", used: true, made: false }; askText = null; working = 0; early = null;
-      conv = await SDK.Conversation.startSession({
-        conversationToken: pass.token, connectionType: "webrtc", stripAudioTags: true,
-        workletPaths: { rawAudioProcessor: abs(WORKLETS.rawAudioProcessor), audioConcatProcessor: abs(WORKLETS.audioConcatProcessor) },
-        dynamicVariables: { user_name: hooks.name?.() || "there" },
-        clientTools: { jassi_do: jassiDo },
-        onMessage,
-        onModeChange: ({ mode: m }) => { lastActive = Date.now(); if (!working) setMode(m === "speaking" ? "speaking" : "listening"); },
-        onVadScore: ({ vadScore }) => { hooks.onLevel?.(vadScore); if (vadScore > 0.5) lastActive = Date.now(); },
-        onDisconnect: d => ended(d?.reason === "error" ? "dropped" : d?.reason === "agent" ? "agent" : "user"),
-        onError: msg => hooks.onDebug?.(String(msg)),
+      const [SDK, pass] = await Promise.all([loadSdk(), hooks.post("/api/voice-agent/listen", {}).catch(() => ({ ok: false, say: "Your computer's J.A.S.S.I didn't answer." }))]);
+      if (!pass?.ok) throw Object.assign(new Error(pass?.error || "failed"), { say: pass?.say, code: pass?.error });
+      const E = SDK.RealtimeEvents;
+      const c = SDK.Scribe.connect({
+        token: pass.token, modelId: EARS.modelId, commitStrategy: SDK.CommitStrategy.VAD, vadSilenceThresholdSecs: EARS.vadSilenceThresholdSecs,
+        keyterms: ["Jassi"],
+        microphone: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, workletPaths: { scribeAudioProcessor: abs(SCRIBE_WORKLET) } },
       });
+      await new Promise((ok, fail) => {
+        const t = setTimeout(() => fail(new Error("timeout")), 10000);
+        c.on(E.SESSION_STARTED, () => { clearTimeout(t); ok(); });
+        for (const ev of [E.AUTH_ERROR, E.ERROR, E.QUOTA_EXCEEDED, E.UNACCEPTED_TERMS, E.RATE_LIMITED, E.RESOURCE_EXHAUSTED]) c.on(ev, m => { clearTimeout(t); fail(Object.assign(new Error(m?.error || ev), { code: ev })); });
+        c.on(E.CLOSE, () => { clearTimeout(t); fail(new Error("closed")); });
+      });
+      conn = c;
+      c.on(E.PARTIAL_TRANSCRIPT, m => { const text = String(m?.text || "").trim(); if (!text) return; lastHeard = Date.now(); hooks.onPartial?.(text); });
+      c.on(E.COMMITTED_TRANSCRIPT, m => { const text = String(m?.text || "").trim(); if (!text) return; lastHeard = Date.now(); hooks.onFinal?.(text); });
+      c.on(E.CLOSE, () => ended(closing || "closed"));
+      for (const ev of [E.ERROR, E.QUOTA_EXCEEDED, E.SESSION_TIME_LIMIT_EXCEEDED, E.RESOURCE_EXHAUSTED]) c.on(ev, () => end(ev));
     } catch (e) {
-      connecting = false; conv = null; setMode("idle");
+      connecting = false; conn = null; hooks.onMode?.("idle");
       const why = e.code === "sign_in" ? ["Sign in to talk", e.say] : e.code === "not_approved" ? ["Waiting for approval", e.say] : e.code === "limit" ? ["Voice is resting", e.say]
-        : /Permission|NotAllowed/i.test(String(e?.name || e?.message)) ? ["Microphone is off", "Allow the microphone for J.A.S.S.I, then try again."]
+        : /Permission|NotAllowed|denied/i.test(String(e?.name || e?.message)) ? ["Microphone is off", "Allow the microphone for J.A.S.S.I, then try again."]
         : ["Can't start voice", e.say || "Check your internet and try again, or type instead."];
       hooks.onError?.(...why, e.code);
       hooks.onEnd?.("failed");
       return false;
     }
-    connecting = false; lastActive = Date.now();
-    setMode("listening");
+    connecting = false; lastHeard = Date.now();
+    hooks.onMode?.("listening");
     clearInterval(quiet);
-    quiet = setInterval(() => { if (conv && !working && !okWaiter && mode !== "speaking" && Date.now() - lastActive > QUIET_MS) end("quiet"); }, 1000);
-    if (say) { heard = { text: say, used: false, made: false }; conv.sendUserMessage(say); }
+    quiet = setInterval(() => { if (conn && !mouth.speaking && !hooks.busy?.() && Date.now() - lastHeard > QUIET_MS) end("quiet"); }, 1000);
+    if (wakeText) hooks.onFinal?.(wakeText);
     return true;
   }
-  async function end(why = "user") {
-    if (!conv) return;
+  function end(why = "user") {
+    if (!conn) return;
     closing = why;
-    try { await conv.endSession(); } catch { ended(why); }
+    const c = conn;
+    try { c.close(); } catch {}
+    ended(why);
   }
   function ended(why) {
-    if (!conv && !connecting) return;
-    conv = null; connecting = false; working = 0; okWaiter = null; early = null; clearInterval(quiet);
-    setMode("idle");
+    if (!conn && !connecting) return;
+    conn = null; connecting = false; clearInterval(quiet);
+    hooks.onMode?.("idle");
     hooks.onEnd?.(closing || why);
     closing = "";
   }
-
   return {
     start, end,
-    get active() { return !!conv || connecting; },
-    // Something typed while a call is open: the call takes it, so the voice answers it.
-    type(text) { if (!conv) return false; text = String(text).trim(); typed = { text, at: Date.now() }; heard = { text, used: false, made: false }; lastActive = Date.now(); conv.sendUserMessage(text); startEarly(); return true; },
-    // A "Needs your OK" card reached this page: a task waiting on it tells the voice to ask.
-    okShown(a) { lastActive = Date.now(); okWaiter?.(a); },
-    // The card was answered by tap or voice: keep the call open while the task finishes.
-    touch() { lastActive = Date.now(); },
+    get active() { return !!conn || connecting; },
+    // J.A.S.S.I's voice, in or out of a call. -> calls onEnd("done" | "cut" | "failed")
+    say: (text, cb) => { lastHeard = Date.now(); return mouth.say(text, { ...cb, onEnd: how => { lastHeard = Date.now(); cb?.onEnd?.(how); } }); },
+    stopSaying: () => mouth.stop(),
+    get speaking() { return mouth.speaking; },
   };
 }
