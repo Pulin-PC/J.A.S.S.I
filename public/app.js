@@ -663,10 +663,22 @@ async function listenServer() {
     if (cur !== u || u.ended) return;
     if (text) { u.onText(text, false); u.onText(text, true); } else $("#heard").innerHTML = `<span class="hint">I didn't catch that.</span>`;
   } catch (e) {
-    trace("error", { where: "transcribe", code: String(e.code || ""), message: String(e.message || "") });
-    toast("Can't listen", e.code === "unsupported" ? "Voice needs the live site. You can type instead." : "I couldn't turn that into words. Please try again.");
+    trace("error", { where: "transcribe", code: String(e.code || ""), status: e.status || 0, message: String(e.message || "") });
+    if (cur === u) $("#heard").innerHTML = "";
+    const [title, body] = VOICE_ERR[e.code] || VOICE_ERR.failed;
+    toast(title, body);
+    if (e.code === "sign_in" && S?.host === "node") showAccountGate();
   }
 }
+// Why the words didn't come back, and what to do. (Every one of these used to say "I couldn't turn that into words",
+// even when the real reason was "you aren't signed in yet" or "the owner hasn't approved you yet".)
+const VOICE_ERR = {
+  sign_in: ["Sign in to talk", "Voice turns on once you're signed in with Google. You can type meanwhile."],
+  not_approved: ["Waiting for approval", "Voice turns on once the owner of J.A.S.S.I approves your account. You can type meanwhile."],
+  too_long: ["That was a long one", "Say one command at a time, up to about 15 seconds."],
+  unsupported: ["No voice here", "This J.A.S.S.I can't turn speech into words. You can type instead."],
+  failed: ["Can't reach the voice service", "Check your internet and try again, or type instead."],
+};
 
 async function startListening() {
   if (SERVER_EARS) return listenServer();

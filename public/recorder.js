@@ -47,11 +47,21 @@ export function recordUntilSilence({ onLevel, silenceMs = 1000, waitMs = 7000, m
   return { done, stop() { cancelled = true; finish?.(false); } };
 }
 
-export async function transcribe(blob) {
-  const r = await fetch("/api/transcribe", { method: "POST", headers: { "content-type": "audio/wav" }, body: blob });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || !j.ok) throw Object.assign(new Error(j.error || "failed"), { code: j.error || "failed" });
-  return String(j.text || "").trim();
+// -> the words. Throws { code }: sign_in, not_approved, too_long, unsupported, or failed (anything else, including no
+// connection). A failed try is tried once more: the voice service sometimes drops a single request.
+export const VOICE_CODES = ["sign_in", "not_approved", "too_long", "unsupported", "failed"];
+export async function transcribe(blob, { retries = 1, wait = 500 } = {}) {
+  for (let i = 0; ; i++) {
+    let r = null, j = {};
+    try {
+      r = await fetch("/api/transcribe", { method: "POST", headers: { "content-type": "audio/wav" }, body: blob });
+      j = await r.json().catch(() => ({}));
+    } catch {}
+    if (r?.ok && j.ok) return String(j.text || "").trim();
+    const code = VOICE_CODES.includes(j.error) ? j.error : "failed";
+    if (code !== "failed" || i >= retries) throw Object.assign(new Error(code), { code, status: r?.status || 0 });
+    await new Promise(res => setTimeout(res, wait));
+  }
 }
 
 // 16-bit PCM WAV, mono.
