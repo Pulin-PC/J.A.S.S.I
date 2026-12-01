@@ -884,6 +884,9 @@ async function refresh() {
   if (res.status === 403) { const j = await res.json().catch(() => ({})); if (j.error === "not_approved") { showSignin({ ...j, unreachable: true }); throw new Error("not approved"); } }
   S = await res.json();
   setHereUser(S.me?.email);
+  // The stream opened before we knew who is signed in (device id kept per person): if this device's id changed with
+  // it, open the stream anew so its "needs your OK" cards arrive here.
+  if (es && esUrl !== eventsUrl()) reconnect();
   if (S.host === "node" && !RELAY && native && !S.me?.email && !(() => { try { return sessionStorage.getItem("jassi.skipSignin"); } catch { return null; } })()) showAccountGate();
   parser = new Parser(S.contacts, S.blocked);
   setTimers(S.timers);
@@ -926,12 +929,13 @@ setInterval(() => {
 }, 1000);
 
 // ================================================================ live events from the server
-let es = null;
+let es = null, esUrl = "";
 // The stream says which device and page is watching. When this app pairs again (new device id), open it anew so
 // the cards meant for this device keep arriving here.
 function reconnect() { try { es?.close(); } catch {} connect(); }
 function connect() {
-  es = new EventSource(eventsUrl());   // only this device's cards and actions
+  esUrl = eventsUrl();
+  es = new EventSource(esUrl);   // only this device's cards and actions
   const live = on => { const p = $("#pill-live"); p.classList.toggle("on", on); p.classList.toggle("warn", !on); p.lastChild.textContent = on ? "Connected" : "Reconnecting…"; };
   es.addEventListener("hello", () => live(true));
   es.addEventListener("action", e => onAction(JSON.parse(e.data)));
