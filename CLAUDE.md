@@ -37,6 +37,10 @@ Add a line here every time Pulin confirms something works.
   reminders and tracked messages stay. Code paths: `pairDevice` in `server/device.js`, and `deviceKey`,
   `ensurePaired` and `keepScan` in `public/app.js` (the page keeps the ID under the one key
   `jassi.device.local`, never per email). `setHereUser("")` in `refresh()` must stay as it is.
+- **Obsidian vault and the Memory screen** (approved 1 Dec 2026; Mac 0.5.5+422d7f6, Android 0.5.6): every diary entry
+  also updates linked People/App notes, and the Memory button shows them as a live map with search, filters and
+  "Open in Obsidian". Code paths: `server/vault.js`, `server/memory.js`, `public/memory.js`, `public/memory.css`,
+  the `rt.memoryRoute` line in `server/api.js`, and the vault lines in `server/index.js`.
 
 ## 3. Other standing rules
 
