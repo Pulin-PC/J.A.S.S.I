@@ -16,6 +16,7 @@ mod server;
 mod shell;
 mod store;
 mod update;
+mod web;
 
 use tauri::{Manager, WindowEvent};
 
@@ -67,6 +68,7 @@ fn main() {
                     app.manage(shell::Shell::new(own.origin(), true));
                     app.manage(own);
                     server::start(app.handle());
+                    web::start(app.handle());   // fast updates of the server and its pages (src/web.rs)
                 }
             }
             update::start(app.handle());

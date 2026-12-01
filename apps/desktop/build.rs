@@ -52,6 +52,9 @@ fn stage_server() {
         println!("cargo:rerun-if-changed=../../{file}");
         copy_file(&root.join(file), &app.join(file));
     }
+    // When this code was built: a web pack (src/web.rs) is used only if it is newer than the code inside the app.
+    let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    fs::write(app.join("web.json"), format!("{{\"seq\":{seq}}}\n")).expect("writing resources/app/web.json");
 
     // The packages package.json names, and whatever those need in turn.
     println!("cargo:rerun-if-changed=../../package-lock.json");

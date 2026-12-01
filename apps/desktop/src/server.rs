@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Url};
@@ -38,11 +38,15 @@ pub struct Server {
     status: Mutex<Status>,
     child: Mutex<Option<Child>>,
     quitting: AtomicBool,
+    /// Which web pack the server runs (src/web.rs), 0 for the code inside the app.
+    seq: AtomicU64,
+    /// Asked to restart on new code: start again at once, no waiting.
+    fresh: AtomicBool,
 }
 
 impl Server {
     pub fn new(port: u16) -> Self {
-        Server { port, status: Mutex::new(Status::Starting), child: Mutex::new(None), quitting: AtomicBool::new(false) }
+        Server { port, status: Mutex::new(Status::Starting), child: Mutex::new(None), quitting: AtomicBool::new(false), seq: AtomicU64::new(0), fresh: AtomicBool::new(false) }
     }
 
     /// The address the window shows, and the only one that gets the bridge.
@@ -58,6 +62,11 @@ impl Server {
             Status::NoNode => Err("no_node"),
             Status::Failed => Err("failed"),
         }
+    }
+
+    /// The web pack the server runs now (0: the code inside the app).
+    pub fn code_seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
     }
 
     fn set(&self, status: Status) {
@@ -286,7 +295,7 @@ fn answers(port: u16) -> bool {
 
 /// The folder the build put the server (and maybe Node) in: inside the installed app, or next to the program
 /// when a development build is run straight from the build folder.
-fn shipped(app: &AppHandle) -> Option<PathBuf> {
+pub fn shipped(app: &AppHandle) -> Option<PathBuf> {
     let inside = app.path().resource_dir().ok();
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     [inside, beside].into_iter().flatten().map(|dir| plain(dir).join("resources")).find(|dir| dir.join("app").join("server").join("index.js").is_file())
@@ -300,11 +309,13 @@ pub fn start(app: &AppHandle) {
 fn run(app: AppHandle) {
     let me = app.state::<Server>();
     let (Some(resources), Ok(data)) = (shipped(&app), app.path().app_data_dir()) else { return me.set(Status::Failed) };
-    let code = resources.join("app");
+    let bundled = resources.join("app");
+    let version = app.package_info().version.to_string();
     let _ = std::fs::create_dir_all(&data);
     let _ = std::fs::File::create(data.join("server.log")); // a fresh log each launch
     let mut backoff = Backoff::new();
     let mut was_up = false;
+    let mut misses = 0; // starts in a row that never answered, on the same web pack
 
     while !me.quitting() {
         let Some(node) = find_node(&resources) else {
@@ -312,6 +323,11 @@ fn run(app: AppHandle) {
             me.nap(3); // look again: it may be being installed right now
             continue;
         };
+        // The newest web pack if there is a usable one (src/web.rs), else the code inside the app.
+        let (code, seq) = crate::web::code_dir(&data, &bundled, &version);
+        if me.seq.swap(seq, Ordering::SeqCst) != seq {
+            misses = 0;
+        }
         match spawn(&node, &code, &data, me.port) {
             Ok(child) => *me.child.lock().unwrap() = Some(child),
             Err(_) => {
@@ -331,11 +347,13 @@ fn run(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(100));
         }
         if up {
+            misses = 0;
             me.set(Status::Ready);
             if was_up {
                 shell::emit(&app, json!({ "type": "server", "state": "up" }));
             }
             was_up = true;
+            crate::web::reload_if_new(&app);
             let since = Instant::now();
             while !me.quitting() && me.alive() {
                 std::thread::sleep(Duration::from_millis(300));
@@ -343,17 +361,36 @@ fn run(app: AppHandle) {
             if since.elapsed() > Duration::from_secs(60) {
                 backoff.ok();
             }
+        } else if seq > 0 {
+            // A web pack whose server won't start: after two tries, set it aside and go back to the app's own code.
+            misses += 1;
+            if misses >= 2 {
+                crate::web::set_aside(&data, seq);
+                misses = 0;
+            }
         }
         if me.quitting() {
             break;
         }
         // It stopped, or never answered: clear away what is left, tell the page, wait, start again.
         me.end_child();
+        if me.fresh.swap(false, Ordering::SeqCst) {
+            me.set(Status::Starting);
+            continue; // restarted on purpose for new code: straight back up
+        }
         me.set(if up { Status::Starting } else { Status::Failed });
         shell::emit(&app, json!({ "type": "server", "state": "down" }));
         me.nap(backoff.fail());
     }
     me.end_child(); // a quit that raced with a start
+}
+
+/// New code was put in place (a web pack): stop the server; the watcher starts it again on the new code at once.
+pub fn restart(app: &AppHandle) {
+    if let Some(me) = app.try_state::<Server>() {
+        me.fresh.store(true, Ordering::SeqCst);
+        me.end_child();
+    }
 }
 
 /// The app is quitting (or restarting for an update): the server and its brain go with it.

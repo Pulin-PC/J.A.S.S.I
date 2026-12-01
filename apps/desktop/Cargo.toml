@@ -29,6 +29,12 @@ open = "5"
 # native-tls = the OS's own TLS (Secure Transport / SChannel): nothing to cross-compile for Windows.
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 native-tls = "0.2"
+# Web packs (src/web.rs): the updater's signature format, and the .tar.gz they come in. Already used by the updater.
+minisign-verify = "0.3"
+tar = "0.4"
+flate2 = "1"
+sha2 = "0.10"
+base64 = "0.22"
 
 [profile.release]
 opt-level = "s"
