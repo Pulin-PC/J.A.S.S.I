@@ -112,6 +112,14 @@ const cut = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const scanned = () => allScanned();
 // On by default, like a person at the keyboard; the Settings switch turns an app off. Locked apps are blocked elsewhere.
 const screenOn = id => rt.state.settings?.screenApps?.[id] !== false && scanned().find(a => a.id === id)?.tier !== "avoid";
+// "Yes, always" for one app: working in it is not asked again (never a locked app; the Settings switch forgets it).
+const screenTrusted = id => !!rt.state.settings?.screenTrusted?.[id];
+function trustScreen(id) {
+  const app = scanned().find(a => a.id === id);
+  if (!app || lockedReason(app) || !screenOn(id)) return;
+  (rt.state.settings.screenTrusted ||= {})[id] = true;
+  rt.save();
+}
 function findScreenApp(q) {
   const n0 = String(q || "").toLowerCase().trim().replace(/\s+app$/, ""), n = APP_ALIAS[n0] || n0, lc = a => a.name.toLowerCase();
   if (!n) return null;
@@ -128,7 +136,7 @@ function screenFacts(a, target) {
   if (!app) return { screen: {} };
   const node = target ? null : a.action === "key" ? last.nodes.find(x => x.focused && x.editable) : last.nodes.find(x => x.n === Number(a.n));
   return { screen: { app: app.id, appName: app.name, locked: !!lockedReason(app), allowed: screenOn(app.id), action: target ? "open" : a.action, key: a.key,
-    label: node ? node.text || node.hint || "" : "", session: (hub.sessions.get(app.id) || 0) > Date.now() } };
+    label: node ? node.text || node.hint || "" : "", session: (hub.sessions.get(app.id) || 0) > Date.now(), trusted: screenTrusted(app.id) } };
 }
 // The device that has this app (a phone's app ids mean nothing to a Mac). Remembered so the next look and taps go there too.
 function targetOf(appId) {
@@ -605,7 +613,8 @@ async function callTool(name, args = {}, { origin = "you", early = false, via = 
   }
   const amount = tool.amount ? tool.amount(a) : 0;
   const kind = tool.kindFor ? tool.kindFor(a) : tool.kind;
-  const d = decide({ tool: name, kind, args: a, amount, origin, blockedApps: rt.demo.blocked_apps, spentToday: rt.spentToday(), limits: rt.state.settings || {}, ...(tool.guard?.(a) || {}) });
+  const facts = tool.guard?.(a) || {};
+  const d = decide({ tool: name, kind, args: a, amount, origin, blockedApps: rt.demo.blocked_apps, spentToday: rt.spentToday(), limits: rt.state.settings || {}, ...facts });
   rt.bus.emit("action", { phase: "start", title, ...base, level: d.level, reason: d.reason, at: t0 });
 
   if (d.level === "block") {
@@ -623,7 +632,8 @@ async function callTool(name, args = {}, { origin = "you", early = false, via = 
     const prep = d.level === "confirm" && tool.ready ? tool.ready(a).catch(() => null) : null;
     prep?.then(r => { if (r?.stop && okId) { stopSay = r.stop; rt.approvals.answer(okId, false, "can't be done"); } });
     const edit = tool.editable ? Object.fromEntries(tool.editable.map(k => [k, String(a[k] || "")])) : null;
-    const yes = await rt.approvals.request({ level: d.level, title, detail: tool.detail ? tool.detail(a) : describe(name, a, amount), tool: name, args: a, origin, reason: d.reason, onId: id => { okId = id; }, ...(edit ? { edit } : {}) });
+    const yes = await rt.approvals.request({ level: d.level, title, detail: tool.detail ? tool.detail(a) : describe(name, a, amount), tool: name, args: a, origin, reason: d.reason, onId: id => { okId = id; }, ...(edit ? { edit } : {}),
+      ...(d.remember && facts.screen?.app ? { always: true, onAlways: () => trustScreen(facts.screen.app) } : {}) });
     if (yes && prep) ready = await prep;
     if (!yes) {
       if (!stopSay) tool.unready?.(a);

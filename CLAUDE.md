@@ -30,6 +30,10 @@ Add a line here every time Pulin confirms something works.
   `server/jarvis.js` (`call_person`).
 - **Approval cards** ("needs your OK"): they reach the device and page that asked, within a second.
 - **Opening apps** (`open_app`) and **screen control** (`screen_open`/`screen_read`/`screen_act`).
+  Changed on Pulin's request, 2 Dec 2026 (being tested by him): the "may I work in this app?" question can be
+  answered **"yes, always"** by voice; that app is then not asked again (`screenTrusted` in settings; its Settings
+  switch forgets it). A Send or Delete button still asks every time, money still needs the fingerprint, locked apps
+  stay locked. The brain may now attach a file in WhatsApp by working the screen (words still go through `send_message`).
 - **The thinking brain** (Claude Code via `brain/bridge.js`): it answers in a few seconds.
 - **WhatsApp send from the Mac, end to end** (approved 1 Dec 2026, 0.5.4): the approval card shows within a second,
   then J.A.S.S.I opens WhatsApp, types the message and sends it on its own.

@@ -108,7 +108,7 @@ async function route(method, path, bodyText, headers = {}, query = null) {
       if (b.screenApps && typeof b.screenApps === "object") {
         const ok = new Map(allScanned().filter(a => a.tier === "screen").map(a => [a.id, a]));
         st.screenApps ||= {};
-        for (const [k, v] of Object.entries(b.screenApps)) if (ok.has(k)) { if (v) delete st.screenApps[k]; else st.screenApps[k] = false; }
+        for (const [k, v] of Object.entries(b.screenApps)) if (ok.has(k)) { if (v) delete st.screenApps[k]; else { st.screenApps[k] = false; if (st.screenTrusted) delete st.screenTrusted[k]; } }   // off also forgets a "yes, always"
       }
       rt.save();
       return J(200, { ok: true, settings: st, onboarded: rt.state.onboarded });
@@ -166,7 +166,7 @@ async function route(method, path, bodyText, headers = {}, query = null) {
     }
     case "POST /api/tool": return J(200, await logged("tool", headers, { tool: String(b.name || "") }, () => call(b.name, b.args || {}, { origin: "you", via: "tap" })));
     case "POST /api/ask": return J(200, await logged("ask", headers, { text: String(b.text || "") }, () => ask(String(b.text || ""))));
-    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes, undefined, hereScope(), b.edits) })));
+    case "POST /api/approve": return J(200, await logged("approve", headers, { id: String(b.id || ""), yes: !!b.yes }, () => ({ ok: rt.approvals.answer(b.id, b.yes, undefined, hereScope(), b.edits, b.always === true) })));
     // The Schedule tab, and a reminder this page has just shown.
     case "GET /api/schedule": return J(200, await schedule({ days: Math.max(1, Math.min(90, Number(query?.get?.("days")) || 30)) }));
     case "POST /api/schedule/done": return J(200, { ok: markDone(String(b.id || "")) });

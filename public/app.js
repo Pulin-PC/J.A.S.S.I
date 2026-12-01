@@ -272,7 +272,7 @@ class Utterance {
     const rest = this.steps.map((s, i) => [s, i]).filter(([, i]) => !this.fired.has(i));
     // yes / no for an open approval (never for fingerprint ones)
     const ok = okWord(this.text);
-    if (ok !== null) return answerOk(ok);
+    if (ok !== null) return answerOk(ok, ok === true && /\balways\b/i.test(this.text));   // "yes, always": not asked again for this app
     if (wantsText(this.text)) {
       const { to } = askText; askText = null;
       if (/^(?:no|nope|cancel|never ?mind|forget it|stop|leave it)[\s.!]*$/i.test(this.text.trim())) { reply("Okay, I didn't send anything."); speak("Okay."); return; }
@@ -311,7 +311,7 @@ const ownVoice = text => { const t = bareText(text); return !!t && !!lastSaid &&
 const COMMAND = /^(?:(?:hey |ok |okay )?jassi[\s,]+)?(?:send|message|whatsapp|open|launch|play)\b/i;
 const isCommand = text => COMMAND.test(text.trim()) && parser.parse(text).some(s => s.kind !== "unknown");
 // While a "Needs your OK" is open: true for a short yes, false for a short no, null for anything else.
-const YES = /^(?:(?:jassi|yes|yeah|yep|yup|haan?|han|ji|sure|okay|ok|confirm(?:ed)?|absolutely|of course|go ahead|do it|send it|yes please|yes send it|yes do it)[\s,.!]*)+$/i;
+const YES = /^(?:(?:jassi|yes|yeah|yep|yup|haan?|han|ji|sure|okay|ok|confirm(?:ed)?|absolutely|of course|go ahead|do it|send it|yes please|yes send it|yes do it|always allow|always)[\s,.!]*)+$/i;
 const NO = /^(?:(?:no|nope|nah|nahi|na|cancel|don'?t|do not|stop|wait|hold on|never ?mind|not now|leave it|don'?t send( it)?)[\s,.!]*)+$/i;
 function okWord(text) {
   if (!pendingOk || pendingOk.level !== "confirm") return null;
@@ -531,7 +531,7 @@ function showOk(a) {
   $("#ok-finger").hidden = a.level !== "fingerprint";
   $("#f-fill").style.strokeDashoffset = 339.3; $("#finger").classList.remove("done");
   sfx.alert();
-  speak(a.level === "fingerprint" ? `${a.title}. I need your fingerprint.` : a.edit ? `${a.title}, subject ${a.edit.subject}. Check it, then say send it.` : `${a.title}. Shall I?`);
+  speak(a.level === "fingerprint" ? `${a.title}. I need your fingerprint.` : a.edit ? `${a.title}, subject ${a.edit.subject}. Check it, then say send it.` : a.always ? `${a.title}. Shall I? Say yes always, and I won't ask again for this app.` : `${a.title}. Shall I?`);
   if (native && document.hidden) native.notify({ title: a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK", body: a.title });
   clearInterval(showOk.t);
   const end = a.at + a.timeoutMs;
@@ -544,13 +544,14 @@ function hideOk() {
   pendingOk = null; $("#ok").hidden = true; clearInterval(showOk.t);
   document.body.classList.remove("alert", "danger");
 }
-async function answerOk(yes) {
+async function answerOk(yes, always = false) {
   if (!pendingOk) return;
   const id = pendingOk.id;
+  always = !!yes && !!always && !!pendingOk.always;   // only where the question itself offers it (working in an app), never money or a message
   const edits = yes && pendingOk.edit ? Object.fromEntries([...document.querySelectorAll("#ok-edit [data-k]")].map(i => [i.dataset.k, i.value])) : undefined;
   hideOk();
   yes ? sfx.ok() : sfx.no();
-  await post("/api/approve", { id, yes, ...(edits ? { edits } : {}) });
+  await post("/api/approve", { id, yes, ...(edits ? { edits } : {}), ...(always ? { always: true } : {}) });
 }
 $("#ok-yes").onclick = () => answerOk(true);
 $("#ok-no").onclick = $("#ok-no2").onclick = () => answerOk(false);

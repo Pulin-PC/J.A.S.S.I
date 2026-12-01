@@ -77,11 +77,13 @@ export function makeApprovals(bus) {
   const pending = new Map();
   let seq = 0;
   return {
-    request({ level, title, detail, tool, args, origin, reason, onId, edit }) {
+    // `always`: this question can be answered "yes, always" (never for money or for a message to other people);
+    // `onAlways` runs when it is, before the answer goes back.
+    request({ level, title, detail, tool, args, origin, reason, onId, edit, always = false, onAlways = null }) {
       const id = "ok_" + (++seq) + "_" + Date.now().toString(36);
       onId?.(id);
       // `edit`: the fields you may change on the card before saying yes (an email); you get longer to read it.
-      const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: edit ? 300000 : 60000, ...(edit ? { edit } : {}) };
+      const item = { id, level, title, detail, tool, args, origin, reason, at: Date.now(), timeoutMs: edit ? 300000 : 60000, ...(edit ? { edit } : {}), ...(always && level === "confirm" ? { always: true } : {}) };
       const to = scopeOf();   // asked here: only here can see it or answer it
       return new Promise(resolve => {
         const finish = (yes, why) => {
@@ -91,15 +93,16 @@ export function makeApprovals(bus) {
           resolve(yes);
         };
         const timer = setTimeout(() => finish(false, "timed out"), item.timeoutMs);
-        pending.set(id, { item, finish, to });
+        pending.set(id, { item, finish, to, onAlways });
         bus.emit("approval", item, to);
       });
     },
     // `from`: the device and page answering. Another device's question can't be answered from here (a test or the
     // server itself answers without one).
-    answer(id, yes, why, from, edits) {
+    answer(id, yes, why, from, edits, always = false) {
       const p = pending.get(id);
       if (!p || (from && !sees(from, p.to))) return false;
+      if (yes && always && p.item.always) try { p.onAlways?.(); } catch {}
       if (yes && p.item.edit && edits) for (const k of Object.keys(p.item.edit)) if (typeof edits[k] === "string") p.item.args[k] = edits[k].slice(0, 20000);
       p.finish(!!yes, why || (yes ? "approved" : "declined"));
       return true;

@@ -22,7 +22,8 @@ export const screenRisk = label => (SPEND.test(label) ? "spend" : COMMIT.test(la
 //        screen (works an app on your device: one tap, one line of typing, one scroll)
 //        commit (a local app's script that saves, closes or deletes: asks first)
 // origin: you (voice/typed) · brain (AI acting for you) · content (AI after reading emails/pages) · mcp (another AI app)
-// screen: { app, appName, locked, allowed, action, label, key, session } - facts about the step, filled in by the server
+// screen: { app, appName, locked, allowed, action, label, key, session, trusted } - facts about the step, filled in by the server
+//         (session: you said yes for this task, a little while ago; trusted: you said "yes, always" for this app)
 export function decide({ tool, kind, args = {}, amount = 0, origin = "you", blockedApps = [], spentToday = 0, limits = {}, screen = null }) {
   const L = { ...LIMITS, ...limits };
   L.autoPayUnder = Math.min(Number(L.autoPayUnder) || 0, LIMITS.autoPayUnder);   // a user can make it stricter, never looser
@@ -58,8 +59,11 @@ export function decide({ tool, kind, args = {}, amount = 0, origin = "you", bloc
       if (risk === "commit") return { level: "confirm", reason: "this can send or change something for good" };
       if (s.action === "tap" && !String(s.label || "").trim()) return { level: "confirm", reason: "this button has no name, so I can't tell what it does" };
     }
-    if (!s.session) return { level: "confirm", reason: `first step in ${s.appName || "this app"} for this task` };
-    return { level: "auto", reason: "you let me work in this app" };
+    // Working in an app is asked once: for this task (a plain yes), or for good ("yes, always"; Settings turns it off
+    // again). What was started by something J.A.S.S.I read is never covered by "always": that asks every task.
+    if (!s.session && (!s.trusted || origin === "content")) return { level: "confirm", remember: origin !== "content",
+      reason: origin === "content" ? `started by something I read, so I ask before working in ${s.appName || "this app"}` : `first step in ${s.appName || "this app"} for this task. Say "yes, always" and I won't ask again for ${s.appName || "this app"}` };
+    return { level: "auto", reason: s.trusted && !s.session ? "you said always for this app" : "you let me work in this app" };
   }
 
   // A connected app's tool that can move money: the amount can't be checked from here, so it always needs a fingerprint.

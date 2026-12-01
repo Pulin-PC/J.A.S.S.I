@@ -56,6 +56,16 @@ test("guard: screen steps", () => {
   const step = (o = {}) => decide({ tool: "screen_act", kind: "screen", screen: { app: "x", appName: "X", allowed: true, session: true, action: "tap", label: "Emoji", ...o } }).level;
   assert.equal(step(), "auto");
   assert.equal(step({ session: false }), "confirm");                  // first step in an app asks
+  // "yes, always" for an app: its first step is no longer asked, but what a button can do still is
+  const first = decide({ tool: "screen_act", kind: "screen", screen: { app: "x", appName: "X", allowed: true, session: false, action: "tap", label: "Emoji" } });
+  assert.equal(first.remember, true);                                 // this is the one question that can be answered "always"
+  assert.equal(step({ session: false, trusted: true }), "auto");
+  assert.equal(step({ session: false, trusted: true, label: "Send" }), "confirm");
+  assert.equal(step({ session: false, trusted: true, label: "Pay ₹200" }), "fingerprint");
+  assert.equal(step({ session: false, trusted: true, locked: true }), "block");
+  assert.equal(decide({ tool: "screen_act", kind: "screen", screen: { app: "x", session: false, trusted: true, allowed: true, action: "tap", label: "Send" } }).remember, undefined);   // sending is never "always"
+  const read = decide({ tool: "screen_act", kind: "screen", origin: "content", screen: { app: "x", appName: "X", allowed: true, session: false, trusted: true, action: "tap", label: "Emoji" } });
+  assert.deepEqual([read.level, read.remember], ["confirm", false]);  // started by something it read: asked every task, never remembered
   assert.equal(step({ label: "Send" }), "confirm");
   assert.equal(step({ label: "Delete chat" }), "confirm");
   assert.equal(step({ label: "" }), "confirm");                       // a button with no name
@@ -140,6 +150,38 @@ test("screen tools: open, look, act - with the guard in between", async () => {
     const locked = await call("screen_read", {}, { origin: "brain" });
     assert.equal(locked.ok, false); assert.ok(!JSON.stringify(locked).includes("9,000"));
     assert.equal((await call("screen_act", { action: "tap", n: 0 }, { origin: "brain" })).level, "need");             // and nothing can be tapped
+  } finally { stop(); }
+});
+
+test("screen tools: 'yes, always' for an app is remembered, a plain yes is not, and the Settings switch forgets it", async () => {
+  fresh();
+  rt.state.scan = { apps: classifyAll([{ id: "com.whatsapp.w4b", name: "WA Business" }, { id: "com.blinkit", name: "Blinkit" }], "android") };
+  const dev = await deviceFor((await pairDevice({ platform: "android" })).token);
+  const stop = pretendDevice(dev, op => (op.op === "screen_read" ? { ok: true, data: { ...SCREEN, app: { id: "com.whatsapp.w4b", name: "WA Business" } } } : { ok: true, data: { done: true } }));
+  const asked = [];
+  let always = false;
+  rt.bus.add({ send(msg) { if (msg.startsWith("event: approval\n")) { const a = JSON.parse(msg.split("data: ")[1]); asked.push(a); queueMicrotask(() => rt.approvals.answer(a.id, true, undefined, undefined, undefined, always)); } } });
+  const later = () => rt.deviceHub.sessions.clear();   // another task, later: the "for this task" yes has run out
+  try {
+    assert.equal((await call("screen_open", { app: "WA Business" }, { origin: "brain" })).level, "confirm");
+    assert.equal(asked[0].always, true, "the question offers 'yes, always'");
+    assert.match(asked[0].reason, /Say "yes, always"/);
+    later();
+    assert.equal((await call("screen_open", { app: "WA Business" }, { origin: "brain" })).level, "confirm", "a plain yes covered that task only");
+    later(); always = true;
+    assert.equal((await call("screen_open", { app: "WA Business" }, { origin: "brain" })).level, "confirm");
+    assert.deepEqual(rt.state.settings.screenTrusted, { "com.whatsapp.w4b": true });
+    later();
+    assert.equal((await call("screen_open", { app: "WA Business" }, { origin: "brain" })).level, "auto", "always: not asked again");
+    assert.equal((await call("screen_open", { app: "Blinkit" }, { origin: "brain" })).level, "confirm", "another app still asks");
+    await call("screen_read", {}, { origin: "brain" });
+    const send = await call("screen_act", { action: "tap", n: 2 }, { origin: "brain" });
+    assert.equal(send.level, "confirm", "a Send button still asks, every time");
+    assert.equal(asked.at(-1).always, undefined, "and that question can't be answered 'always'");
+    later();
+    assert.equal((await call("screen_open", { app: "WA Business" }, { origin: "content" })).level, "confirm", "started by something it read: asked anyway");
+    await api("POST", "/api/settings", JSON.stringify({ screenApps: { "com.whatsapp.w4b": false } }));
+    assert.deepEqual(rt.state.settings.screenTrusted, { "com.blinkit": true }, "turning the app off forgets its always (Blinkit's, given above, stays)");
   } finally { stop(); }
 });
 
