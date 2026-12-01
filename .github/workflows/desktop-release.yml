@@ -75,6 +75,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # Keeps compiled Rust packages between releases: only J.A.S.S.I's own code is compiled again (much faster).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop -> target
+          key: ${{ matrix.os }}
       # An app's version must match the release, or installed apps would keep offering the same update.
       # (A dry run may use a made-up tag like v0.5.0-dryrun: what follows the dash is ignored then.)
       - run: |
