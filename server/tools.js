@@ -32,7 +32,7 @@ function findContact(name) {
     || rt.demo.contacts.find(c => c.name.toLowerCase().startsWith(n) && n.length >= 3);
 }
 // The chat's name as WhatsApp shows it: what the user said ("Aditi Sinha"), or the saved contact it stands for ("maa" → Mom).
-function chatName(to) {
+export function chatName(to) {
   const said = String(to || "").replace(/^\s*(?:to\s+)?/i, "").replace(/[\s.,!?:;]+$/, "").replace(/\s+/g, " ").trim().slice(0, 80);
   const c = findContact(said);
   return c && c.name.toLowerCase() !== said.toLowerCase() && (c.aliases || []).includes(said.toLowerCase()) ? c.name : said;

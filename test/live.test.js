@@ -189,79 +189,72 @@ test("the live caption: how much of the reply has been spoken so far, up to all 
   live.end();
 });
 
-// ---------------------------------------------------------------- talking over J.A.S.S.I (cutting in by voice)
-// The rule above all: J.A.S.S.I never stops because of its own voice.
-const { STEADY_MS, CLEAN_MS } = await import("../public/live.js");
+// ---------------------------------------------------------------- talking over J.A.S.S.I: say "Jassi"
+// The rule above all: J.A.S.S.I never stops because of its own voice. The wake word is the one way to cut in.
+const { STEADY_MS } = await import("../public/live.js");
 async function cutCall() {
   const cuts = [], st = { talking: false, cutIn: true };
   let c = null;
   c = await call({ hooks: { talking: () => st.talking, cutIn: () => st.cutIn, onCutIn: (how, text) => { cuts.push([how, text]); st.talking = false; c.live.stopSaying(); } } });
-  const app = c.app = st;
-  // J.A.S.S.I says `text` and keeps talking until the test says it stopped
-  c.talk = text => { c.live.say(text, {}); app.talking = true; };
-  c.twice = async text => { c.mic.partial(text); await sleep(STEADY_MS + 60); c.mic.partial(text); await sleep(20); };
+  c.app = st;
+  c.talk = text => { c.live.say(text, {}); st.talking = true; };
   c.cuts = cuts;
   return c;
 }
 
-test("talking over: a call starts strict, so only a clear stop phrase cuts in, and nothing heard under J.A.S.S.I's voice is passed on", async () => {
+test("talking over: 'Jassi' stops J.A.S.S.I at once, and what you say after it is your request", async () => {
   const c = await cutCall(), { mic, log, cuts, live } = c;
-  c.talk("I found the Bella Vita gift set on Nykaa for you.");
+  c.talk("I found the Bella Vita gift set on Nykaa for you, at about five hundred rupees.");
   await sleep(150);
   assert.equal(mic.micOff, false, "the mic stays open while it talks");
-  assert.equal(log.modes.at(-1) !== "listening", true, "but the call still shows as busy, not listening");
-  await c.twice("no wait play the other song");
-  assert.equal(cuts.length, 0, "plain speech does not cut in until the call has proved its voice can't be heard");
-  await c.twice("the bella vita gift set jassi stop");
-  assert.deepEqual(cuts.map(x => x[0]), ["stop"]);
-  mic.final("the bella vita gift set jassi stop");
-  await sleep(30);
-  assert.deepEqual([log.partials, log.finals], [[], []], "the stop line itself is never a request");
-  await sleep(TAIL_MS + 150);
-  mic.partial("play the other song"); mic.final("play the other song");
-  assert.deepEqual(log.finals, ["play the other song"], "what you say next is heard as usual");
+  mic.partial("the bella vita gift set");
+  assert.equal(cuts.length, 0);
+  mic.partial("the bella vita gift set jassi");
+  assert.deepEqual(cuts.map(x => x[0]), ["wake"], "the first time the wake word is heard, it stops");
+  mic.partial("the bella vita gift set jassi send it");
+  mic.partial("the bella vita gift set jassi send it to riya");
+  mic.final("the bella vita gift set jassi send it to riya");
+  assert.deepEqual(log.partials, ["send it", "send it to riya"], "only what follows 'Jassi' is yours");
+  assert.deepEqual(log.finals, ["send it to riya"]);
   live.end();
 });
 
-test("talking over: J.A.S.S.I's own voice coming back never stops it, however it is misheard", async () => {
-  const c = await cutCall(), { mic, log, cuts, live, app } = c;
-  c.talk("It costs rupees 549 at https://nykaa.com/bella-vita. Say stop if you want me to stop the search.");
+test("talking over: just 'Jassi' stops it and it listens; anything else said over it never stops it", async () => {
+  const c = await cutCall(), { mic, log, cuts, live } = c;
+  c.talk("Here are the top three perfumes. Say stop if you want me to stop.");
   await sleep(100);
-  for (const echo of ["it costs rupees", "it costs rupees 549 at", "five hundred forty nine https colon slash slash", "nykaa dot com slash bella vita", "say stop if you want me to stop", "stop stop the search", "stop it stop it"]) await c.twice(echo);
-  assert.equal(cuts.length, 0, "its own words, a price and a link read out, and its own 'stop' never cut in");
-  app.talking = false;                      // the reply ends
-  await sleep(150);
-  mic.final("say stop if you want me to stop the search");
-  await sleep(TAIL_MS + 200);
-  assert.deepEqual([log.partials, log.finals], [[], []], "and the line that ran under its voice is dropped whole");
-  mic.partial("yes"); mic.final("yes");
-  assert.deepEqual(log.finals, ["yes"]);
-  live.end();
-});
-
-test("talking over: once its voice is proved not to reach the mic, your own words cut in and become your request", async () => {
-  const c = await cutCall(), { mic, log, cuts, live, app } = c;
-  c.talk("I sent Aditi the Engage perfume link on WhatsApp, and the price was about rupees 196.");
-  await sleep(CLEAN_MS + 400);              // it talks, and the mic hears nothing at all
-  mic.partial("five hundred forty"); await sleep(STEADY_MS + 60); mic.partial("five hundred forty nine");
-  assert.equal(cuts.length, 0, "sounds that could be a price are still nobody's");
-  mic.partial("no i want"); await sleep(STEADY_MS + 60);
-  assert.equal(cuts.length, 0, "heard once: not yet");
-  mic.partial("no i want the other one");
-  await sleep(20);
-  assert.deepEqual(cuts.map(x => x[0]), ["talk"]);
-  assert.deepEqual(log.partials, ["no i want the other one"], "your sentence starts a normal turn");
-  mic.final("no i want the other one from amazon");
-  assert.deepEqual(log.finals, ["no i want the other one from amazon"]);
-  // The next reply: this time its own words come back (the headphones came off). Strict again, for the rest of the call.
+  for (const t of ["no wait", "stop", "stop it stop it", "hold on", "play the other song", "here are the top three perfumes say stop"]) { mic.partial(t); await sleep(20); }
+  mic.final("here are the top three perfumes say stop");
+  assert.equal(cuts.length, 0, "only the wake word cuts in, nothing else, not even stop");
+  assert.deepEqual([log.partials, log.finals], [[], []], "and nothing heard under its voice is passed on");
+  mic.partial("jassi");
+  assert.equal(cuts.length, 1);
+  mic.final("jassi");
+  assert.deepEqual(log.finals, [], "the wake word alone is not a request");
   await sleep(TAIL_MS + 100);
-  c.talk("Okay, here is the Amazon listing for the other perfume.");
-  await sleep(100);
-  await c.twice("here is the amazon listing");
-  await c.twice("hey listen change that");
-  assert.equal(cuts.length, 1, "after its own voice was heard once, plain speech no longer cuts in");
-  await c.twice("listing for the hold on");
-  assert.deepEqual(cuts.map(x => x[0]), ["talk", "stop"]);
+  mic.partial("what time is it"); mic.final("what time is it");
+  assert.deepEqual(log.finals, ["what time is it"], "the next thing you say is heard as usual");
+  live.end();
+});
+
+test("talking over: its own reply never cuts itself: it never says its name, a reply with a wake-like word can't be cut, and near-sounds must hold", async () => {
+  const c = await cutCall(), { mic, cuts, live, app } = c;
+  // a contact called Jessie in the reply: its own voice saying "Jessie" must not stop it
+  c.talk("I sent Jessie the link on WhatsApp.");
+  await sleep(50);
+  mic.partial("i sent jessie the link"); mic.final("i sent jessie the link on whatsapp");
+  assert.equal(cuts.length, 0, "a reply holding a wake-like word can't be cut by voice");
+  app.talking = false; await sleep(TAIL_MS + 150);
+  // "just see" can run together into the wake word: it has to hold steady before it counts
+  c.talk("Just see the link I sent.");
+  await sleep(50);
+  mic.partial("jassi the link");
+  assert.equal(cuts.length, 0, "seen once in a reply with near-sounds: not yet");
+  mic.partial("jassi the link i"); await sleep(10);
+  assert.equal(cuts.length, 0, "a flicker is not steady");
+  await sleep(STEADY_MS + 30);
+  mic.partial("jassi the link i sent");
+  assert.equal(cuts.length, 1, "held steady: it is you");
   live.end();
 });
 
@@ -271,7 +264,7 @@ test("talking over: switched off, the mic is simply shut while J.A.S.S.I talks, 
   c.talk("Here is your schedule for today.");
   await sleep(150);
   assert.equal(mic.micOff, true);
-  await c.twice("jassi stop");
+  mic.partial("jassi");
   assert.equal(cuts.length, 0);
   live.end();
 });

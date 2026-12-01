@@ -268,6 +268,20 @@ fn exec(op: &str, args: &Value, policy: &Policy, cancel: &AtomicBool) -> Result<
             let out = platform::chat_call(&app, &to, video, cancel)?;
             Ok(json!({ "chat": out.chat, "calling": out.calling, "options": out.options }))
         }
+        // A file to a chat by its name (platform::chat_send_file). The server sends it only after the user's yes.
+        "chat_send_file" => {
+            let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let (app, to, path, caption) = (s("app").to_lowercase(), s("to"), s("path"), s("caption"));
+            if app != "whatsapp" || to.trim().is_empty() || to.chars().count() > 80 || path.is_empty() || path.len() > 4096 || caption.chars().count() > 1000 {
+                return Err("bad_args");
+            }
+            if policy.is_blocked(&app) {
+                return Err("blocked_app");
+            }
+            let send = args.get("send").and_then(|v| v.as_bool()).unwrap_or(true);
+            let out = platform::chat_send_file(&app, &to, &path, &caption, send, cancel)?;
+            Ok(json!({ "chat": out.chat, "sent": out.sent, "options": out.options }))
+        }
         "chat_clear" => {
             let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let cleared = platform::chat_clear(&s("app").to_lowercase(), &s("to"), &s("text"))?;

@@ -990,6 +990,103 @@ pub fn chat_clear(app: &str, to: &str, text: &str) -> Res<bool> {
     Ok(set_text(&boxed, ""))
 }
 
+// ---------------------------------------------------------------- chat_send_file
+/// Send a file to a WhatsApp chat by its name (the server asks the user first, showing the file's full path).
+/// The chat is opened exactly as for a message; the file goes onto the clipboard as a file (what Finder's Copy does)
+/// and is pasted into that chat's box, which makes WhatsApp show its "send this file" preview; Return sends it.
+/// Nothing is pressed unless that preview showed up in the same chat. Whatever text was on the clipboard is put back.
+pub fn chat_send_file(app: &str, to: &str, path: &str, caption: &str, send: bool, cancel: &AtomicBool) -> Res<ChatOut> {
+    if app != "whatsapp" {
+        return Err("unsupported");
+    }
+    let file = std::path::Path::new(path);
+    if !file.is_absolute() || !file.is_file() {
+        return Err("missing");
+    }
+    let (win, chat) = match open_chat(to, cancel)? {
+        Opened::Chat { win, chat, .. } => (win, chat),
+        Opened::Several(options) => return Ok(ChatOut { chat: String::new(), sent: false, options }),
+    };
+    let boxed = until(1500, cancel, || chat_part(&win, "ChatBar_ComposerTextView"))?.ok_or("no_field")?;
+    let had = text_of(&boxed, "AXValue");
+    if !had.trim().is_empty() {
+        return Err("draft"); // never paste over (or send) a draft the user is writing
+    }
+    let name = chat_part(&win, "NavigationBar_HeaderViewButton").map(|h| text_of(&h, "AXDescription").replace(|c: char| matches!(c, '\u{200b}'..='\u{200f}'), "").trim().to_string()).unwrap_or(chat);
+    let saved = Command::new("/usr/bin/pbpaste").output().ok().map(|o| o.stdout);
+    let put_back = || {
+        if let Some(bytes) = &saved {
+            if let Ok(mut c) = Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn() {
+                use std::io::Write;
+                if let Some(si) = c.stdin.as_mut() { let _ = si.write_all(bytes); }
+                let _ = c.wait();
+            }
+        }
+    };
+    // The file on the clipboard as a file. The path goes in as an argument, never inside the script's text.
+    let copied = Command::new("/usr/bin/osascript")
+        .args(["-e", "on run argv", "-e", "set the clipboard to (POSIX file (item 1 of argv))", "-e", "end run", path])
+        .stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    if !copied {
+        put_back();
+        return Err("failed");
+    }
+    // What the chat looks like before: which element has the keyboard, how many windows and sheets.
+    let app_el = attr_el(win.0, "AXParent").unwrap_or_else(|| Ax(win.0));
+    let looks = || (children(&attr(app_el.0, "AXWindows")).len(), children(&attr(win.0, "AXSheets")).len());
+    let before = looks();
+    focus(&boxed);
+    sleep(Duration::from_millis(80));
+    let pasted = press_code(9, Mods { cmd: true, ..Default::default() }); // Cmd+V
+    // The preview: a new window or sheet, or the keyboard leaves the chat box. A file name typed into the box as words is not it.
+    let shown = pasted.is_ok() && until(4000, cancel, || {
+        let now = looks();
+        let moved = attr_el(app_el.0, "AXFocusedUIElement").map(|f| text_of(&f, "AXIdentifier") != text_of(&boxed, "AXIdentifier")).unwrap_or(false);
+        Some(()).filter(|_| now != before || moved)
+    }).ok().flatten().is_some();
+    let words = text_of(&boxed, "AXValue");
+    if !words.trim().is_empty() {
+        set_text(&boxed, ""); // only the path's words landed in the box: take them out again
+    }
+    put_back();
+    if !shown {
+        return Err("no_preview");
+    }
+    if !caption.trim().is_empty() {
+        let _ = type_text(caption.trim(), cancel);
+    }
+    if !send {
+        press_code(53, Mods::default())?; // Escape: close the preview, nothing sent
+        return Ok(ChatOut { chat: name, sent: false, options: Vec::new() });
+    }
+    // Still that chat underneath: Return sends the file. Then the preview goes away.
+    if header(&win) != plain(&name) {
+        press_code(53, Mods::default())?;
+        return Err("stale");
+    }
+    press_code(KEY_RETURN, Mods::default())?;
+    let sent = until(6000, cancel, || Some(()).filter(|_| looks() == before && attr_el(app_el.0, "AXFocusedWindow").is_some())).ok().flatten().is_some();
+    Ok(ChatOut { chat: name, sent, options: Vec::new() })
+}
+
+#[cfg(test)]
+mod chat_send_file_dry {
+    // Opens the chat, puts the file in and closes the preview again: NOTHING is sent.
+    //   JASSI_CHAT="Pulin (You)" JASSI_FILE="/Users/…/a.pdf" cargo test chat_send_file_dry -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn chat_send_file_dry() {
+        let to = std::env::var("JASSI_CHAT").expect("JASSI_CHAT");
+        let file = std::env::var("JASSI_FILE").expect("JASSI_FILE");
+        let t0 = std::time::Instant::now();
+        let out = super::chat_send_file("whatsapp", &to, &file, "", false, &std::sync::atomic::AtomicBool::new(false));
+        match out {
+            Ok(o) => println!("chat={:?} preview shown, closed, sent={} in {} ms", o.chat, o.sent, t0.elapsed().as_millis()),
+            Err(e) => println!("error {e} in {} ms", t0.elapsed().as_millis()),
+        }
+    }
+}
+
 fn running_pid(bundle: &str) -> Option<i32> {
     autoreleasepool(|_| {
         let id = objc2_foundation::NSString::from_str(bundle);

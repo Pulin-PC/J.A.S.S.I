@@ -67,7 +67,8 @@ function saidSoFar(text, chars) {
 function speak(text) {
   if (!talkBack && text && live.active) bubble({ text, who: "jassi" });   // talk back is off: the reply still shows beside the bubble
   if (!talkBack || !text) return void talkDone();
-  const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi").slice(0, 600);
+  // J.A.S.S.I never says its own name out loud: "Jassi" heard while it talks is you cutting in (public/live.js).
+  const clean = text.replace(/₹/g, "rupees ").replace(/\bI'?m J\.A\.S\.S\.I\.?,?/g, "I'm").replace(/J\.A\.S\.S\.I\.?/g, "your assistant").replace(/\bjass?i\b/gi, "your assistant").slice(0, 600);
   hush("replaced");
   lastSaid = { text: clean, at: performance.now() };
   const mine = saying = { text: clean, t0: performance.now(), char: null, voice: "elevenlabs" };
@@ -282,6 +283,8 @@ class Utterance {
     }
     if (!rest.length) return;
     if (rest.some(([s]) => s.kind === "stop")) { hush(); native?.stop(); setMode("idle"); reply("Okay."); return; }
+    // "Oh.", "uh", "hmm": a sound, not a question. Nothing is asked and nothing is said.
+    if (/^(?:(?:uh+|um+|umm+|oh+|ah+|hmm+|hm+|huh|er+|erm|mm+|mhm)[\s,.!?…-]*)+$/i.test(this.text.trim())) return;
     const thinking = rest.filter(([s]) => ["unknown", "ask"].includes(s.kind));
     // Any part I'm not sure of: the brain (a real agent) takes the whole rest of the sentence, in order, with what's
     // already done, instead of me guessing at the clear parts and leaving holes.

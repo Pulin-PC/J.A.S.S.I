@@ -39,3 +39,11 @@ test("the brief is a short command; the same words inside ordinary talk are not"
   assert.deepEqual(kinds("how's the business today"), ["brief"]);
   assert.ok(!kinds("So it even makes calls and stuff. And it'll-- it has access to your calendar, so it'll give you a daily morning brief of what you're doing").includes("brief"));
 });
+
+test("a file J.A.S.S.I made (an essay, a Word doc) is never sent as the words of a message (2 Dec, 04:41)", () => {
+  for (const t of ["Send the perfume essay to Aditi on WhatsApp.", "I want you to send the essay to Aditi on WhatsApp.",
+    "I want you to send the essay, whatever you have generated on perfumes from your previous background task to Aditi.",
+    "send the word file to aditi", "send her the word doc on whatsapp", "send the presentation to riya", "send my resume to mom"])
+    assert.ok(!kinds(t).includes("message"), t);
+  assert.deepEqual(msg("tell aditi the essay is done"), { to: "Aditi", text: "the essay is done" }, "a sentence about it is still a message");
+});

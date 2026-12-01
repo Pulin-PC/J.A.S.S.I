@@ -626,3 +626,8 @@ pub fn chat_call(_app: &str, _to: &str, _video: bool, _cancel: &AtomicBool) -> R
 pub fn chat_clear(_app: &str, _to: &str, _text: &str) -> Res<bool> {
     Err("unsupported")
 }
+
+/// Files on WhatsApp for Windows: not yet (the server says so).
+pub fn chat_send_file(_app: &str, _to: &str, _path: &str, _caption: &str, _send: bool, _cancel: &AtomicBool) -> Res<ChatOut> {
+    Err("unsupported")
+}
