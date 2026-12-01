@@ -118,6 +118,11 @@ const SECURITY_HEADERS = {
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
+// The live voice agent test page (public/voice-agent.html, server/voiceagent.js). ElevenLabs runs the call, so that
+// one page, and no other, may also reach ElevenLabs. The dashboard's own rules above stay exactly as they are.
+const voiceAgent = (await import("./voiceagent.js")).makeVoiceAgent({ key: process.env.ELEVENLABS_API_KEY || "", file: path.join(DATA, "voice-agent.json"), account });
+const VOICE_AGENT_CSP = SECURITY_HEADERS["content-security-policy"].replace("connect-src 'self'", "connect-src 'self' https://*.elevenlabs.io wss://*.elevenlabs.io; media-src 'self' blob:; worker-src 'self' blob:");
+
 // Only this dashboard and local apps may use the API: a web page you visit must not drive J.A.S.S.I on your computer.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 function trusted(req, url) {
@@ -139,6 +144,7 @@ function stream(req, res, bus, hello, viewer = {}) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  if (url.pathname === "/voice-agent.html") res.setHeader("content-security-policy", VOICE_AGENT_CSP);   // the live voice test page only
   const send = r => { res.writeHead(r.status, { "content-type": r.type, ...(r.headers || {}) }); res.end(r.body); };
   const json = (status, obj) => send({ status, type: "application/json", body: JSON.stringify(obj) });
   try {
@@ -176,6 +182,10 @@ const server = http.createServer(async (req, res) => {
       if (!audio?.length) return json(413, { ok: false, error: "too_long" });
       try { return json(200, { ok: true, text: await voice.transcribe(audio) }); }
       catch (e) { return json(e.status || 502, { ok: false, error: e.code || "failed" }); }
+    }
+    if (url.pathname.startsWith("/api/voice-agent/") && req.method === "POST") {   // the live voice test page: a pass for a call, what a call cost
+      let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
+      return json(200, await voiceAgent.route(url.pathname.slice("/api/voice-agent/".length), b));
     }
     if (url.pathname === "/api/google/disconnect" && req.method === "POST") {
       let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
