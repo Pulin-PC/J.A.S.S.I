@@ -1003,8 +1003,8 @@ pub fn chat_send_file(app: &str, to: &str, path: &str, caption: &str, send: bool
     if !file.is_absolute() || !file.is_file() {
         return Err("missing");
     }
-    let (win, chat) = match open_chat(to, cancel)? {
-        Opened::Chat { win, chat, .. } => (win, chat),
+    let (app_el, win, chat) = match open_chat(to, cancel)? {
+        Opened::Chat { app, win, chat } => (app, win, chat),
         Opened::Several(options) => return Ok(ChatOut { chat: String::new(), sent: false, options }),
     };
     let boxed = until(1500, cancel, || chat_part(&win, "ChatBar_ComposerTextView"))?.ok_or("no_field")?;
@@ -1032,7 +1032,6 @@ pub fn chat_send_file(app: &str, to: &str, path: &str, caption: &str, send: bool
         return Err("failed");
     }
     // What the chat looks like before: which element has the keyboard, how many windows and sheets.
-    let app_el = attr_el(win.0, "AXParent").unwrap_or_else(|| Ax(win.0));
     let looks = || (children(&attr(app_el.0, "AXWindows")).len(), children(&attr(win.0, "AXSheets")).len());
     let before = looks();
     focus(&boxed);
