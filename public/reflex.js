@@ -52,8 +52,14 @@ export const SITES = {
   "tata cliq": "https://www.tatacliq.com", jiomart: "https://www.jiomart.com", snapdeal: "https://www.snapdeal.com",
 };
 
+// A request for the brief is a short command ("brief me", "how's the business today"). The same words inside a long
+// sentence ("…it'll give you a daily morning brief of what you're doing") are talk, not a command.
+const isBrief = t => BRIEF.test(t) && String(t).trim().split(/\s+/).length <= 8;
 // Messages in any app but WhatsApp (the message tool is WhatsApp only).
 const OTHER_CHAT = /\b(?:on|via|in|through|over|using)\s+(?:instagram|insta|ig|telegram|sms|imessage|messages|messenger|facebook|fb|snapchat|snap|linkedin|slack|discord|signal|teams|twitter|x|email|e-mail|mail|gmail)\b/i;
+// Not words to send, but a pointer to something that has to be found or made first: "it", "that link", "the report",
+// "the YouTube link of that song", "those results". "the report is ready" is a sentence, so it is a message.
+const POINTS_AT = /^(?:(?:it|this|that|these|those|them|the same)|(?:(?:the|that|this|those|these|its|his|her|their|my|your|a|an|some)\s+)?(?:[\w'’.-]+\s+){0,3}(?:links?|urls?|reports?|results?|summary|summaries|lists?|details|info|information|files?|documents?|docs?|pdfs?|photos?|pictures?|pics?|images?|screenshots?|videos?|songs?|locations?|address|notes|articles?|pages?|products?|options|findings|research|answers?|recipes?|prices?|quotes?|drafts?)(?:\s+(?:of|for|about|from|on|i|you|we|which)\b.*)?)[.!]?$/i;
 // One-word messages that are really messages, not surnames.
 const ONE_WORD_MSG = new Set("hi hii hello hey ok okay k yes yeah yep no nope thanks thx ty bye sorry congrats congratulations done coming wait omw lol haha call home late soon".split(" "));
 
@@ -212,7 +218,7 @@ export class Parser {
   parse(text) {
     text = String(text || "").trim().replace(POLITE, "");
     if (!text) return [];
-    if (BRIEF.test(text)) return [new Step("brief", {}, { clause: text })];
+    if (isBrief(text)) return [new Step("brief", {}, { clause: text })];
     const asked = this.question(text);
     if (asked) return [asked];
     if (QUESTION.test(text) && !/^(can|could|would|will) you\b/i.test(text) && !/^do not disturb\b/i.test(text) && !/^what did i\b|^what'?s my usual/i.test(text))
@@ -382,7 +388,7 @@ export class Parser {
     let m;
 
     if (/^(stop|cancel|never ?mind|be quiet|shut up|quiet|that'?s all)$/.test(lc)) return S("stop");
-    if (BRIEF.test(lc)) return S("brief");
+    if (isBrief(lc)) return S("brief");
     if (/^(read|check|open|show)\s+(me\s+)?(my\s+)?(latest\s+|last\s+|new\s+)?(e-?mails?|mail|inbox)$/.test(lc)) return S("read_email");
     if (/^(what'?s|show|check)\s+(on\s+)?my\s+(calendar|schedule)/.test(lc)) return S("calendar_list");
     if ((m = lc.match(/^(?:what did i|when did i|what'?s my usual|remember|recall)\s*(.*)$/))) return S("recall", { q: stripText(m[1] || lc) }, { free: true });
@@ -563,6 +569,11 @@ export class Parser {
     // as just "Aditi" may not be that person, so the brain checks instead of guessing.
     // "send Aditi a message saying hi", "drop Aditi a WhatsApp that…": the words "a message" are never the message.
     text = text.replace(/^\s*(?:an?\s+)?(?:quick\s+)?(?:whatsapp\s+)?(?:message|text|msg|whatsapp|note|line)\b(?=\s*(?:$|[,:]|saying\b|that\b|to say\b|and say\b|on\s+whatsapp\b))/i, "");
+    // "send that link to Aditi", "send the report to Riya", "send it to Mom", "the YouTube link of that song": words
+    // that point at something still to be found or made are never the message. The brain finds the thing, then sends
+    // it. (It used to send the bare word "link".) Said with "saying …" or a colon, the words go exactly as spoken.
+    if (!/^\s*(?:on\s+whatsapp)?\s*(?:[,:]|saying|that says|to say|and say)\s*/i.test(text) && POINTS_AT.test(stripText(text)))
+      return [new Step("unknown", { text: c }, { clause: c, free: true })];
     const said = /^\s*(?:on\s+whatsapp)?\s*(?:[,:]|saying|that says|that|to say|and say)\s*/i.test(text);
     const one = stripText(text).toLowerCase();
     if (!said && /^[a-z]+$/.test(one) && !ONE_WORD_MSG.has(one)) return [new Step("unknown", { text: c }, { clause: c, free: true })];

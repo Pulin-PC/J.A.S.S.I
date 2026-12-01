@@ -109,7 +109,7 @@ async function load() {
     if (!r.ok) throw new Error(r.status);
     const g = await r.json();
     lastOk = Date.now(); setLive(true);
-    if (!g.same) setGraph(g);
+    if (!g.same) { setGraph(g); told(); }
   } catch {
     setLive(false);
     if (!nodes.length) showMsg(RELAY ? "Can't reach your computer" : "Can't reach J.A.S.S.I",
@@ -201,6 +201,22 @@ function announce(l) {
   const a = l.a.g === "day" ? l.b : l.a, b = a === l.a ? l.b : l.a;
   ribbon.innerHTML = `<small>NEW MEMORY</small>${esc(label(a))} ↔ ${esc(label(b))}`;
   ribbon.classList.add("on"); clearTimeout(announce.t); announce.t = setTimeout(() => ribbon.classList.remove("on"), 4200);
+}
+
+// What was just remembered, in words: the newest lines J.A.S.S.I wrote to the vault (what you said, what it
+// answered, what a job did). Its dot pulses and the ribbon reads the line out.
+let toldN = 0;
+async function told() {
+  try {
+    const r = await (await fetch(`/api/memory/latest?after=${toldN}`, { cache: "no-store" })).json();
+    const was = toldN; toldN = r.n || toldN;
+    const x = was ? r.items?.at(-1) : null;
+    if (!x) return;
+    const n = byId.get(x.id);
+    if (n) n.pulse = 1;
+    ribbon.innerHTML = `<small>NEW MEMORY</small>${esc(x.who)}: ${esc(x.text)}`;
+    ribbon.classList.add("on"); clearTimeout(announce.t); announce.t = setTimeout(() => ribbon.classList.remove("on"), 5200);
+  } catch {}
 }
 
 function draw(now) {
