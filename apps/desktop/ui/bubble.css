@@ -35,6 +35,7 @@ body { display: grid; place-items: center; -webkit-user-select: none; user-selec
   transition: opacity .3s;
 }
 .wave { inset: 0; border: 1.5px solid rgba(var(--c), .7); opacity: 0; }
+#orb .slash { left: 24.5px; top: 8px; width: 3px; height: 36px; border-radius: 2px; background: rgb(var(--c)); box-shadow: 0 0 0 1.5px rgba(1, 6, 12, .85); transform: rotate(45deg); opacity: 0; transition: opacity .25s; }
 
 /* states */
 body[data-state="sleep"] #orb { --glow: .18; opacity: .72; }
@@ -50,6 +51,32 @@ body[data-state="speaking"] .wave { animation: ring 1.25s cubic-bezier(.15, .6, 
 body[data-state="speaking"] .w2 { animation-delay: .42s; }
 body[data-state="speaking"] .w3 { animation-delay: .84s; }
 body[data-state="speaking"] .core { animation: talk .5s ease-in-out infinite alternate; }
+/* muted: amber, still, a line through it. The call is open but nothing is heard. */
+body[data-state="muted"] { --c: 255, 178, 64; }
+body[data-state="muted"] #orb { --glow: .4; }
+body[data-state="muted"] .core { opacity: .5; transform: scale(.86); }
+body[data-state="muted"] #orb .slash { opacity: 1; }
+
+/* ---------------------------------------------------------------- mute and stop, under the orb
+   The orb keeps its place at the top of the window; the window grows downwards while the buttons show (src/bubble.rs). */
+body[data-state] { place-items: start center; }
+body[data-state] #orb { margin-top: 16px; }
+#ctl { position: absolute; left: 0; right: 0; top: 80px; display: flex; justify-content: center; gap: 8px; transition: opacity .22s ease, transform .28s cubic-bezier(.2, .9, .25, 1.25); }
+#ctl button {
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  color: #e3f8ff; background: radial-gradient(circle at 50% 30%, rgba(26, 48, 62, .96), rgba(4, 14, 22, .96));
+  box-shadow: inset 0 0 0 1px rgba(70, 236, 255, .34), 0 4px 12px rgba(0, 0, 0, .5);
+  transition: transform .18s cubic-bezier(.2, .9, .25, 1.4), background .2s, color .2s, box-shadow .2s;
+}
+#ctl svg { width: 14px; height: 14px; pointer-events: none; }
+#ctl button:hover { transform: scale(1.12); }
+#ctl button:active { transform: scale(.92); }
+#mute .off { opacity: 0; transition: opacity .2s; }
+body[data-state="muted"] #mute { color: #1a0f00; background: radial-gradient(circle at 50% 30%, #ffd08a, #ffab3d); box-shadow: 0 0 0 3px rgba(255, 178, 64, .22), 0 4px 12px rgba(0, 0, 0, .5); }
+body[data-state="muted"] #mute .off { opacity: 1; }
+#ctl #stop { color: #ff8091; }
+#stop:hover { color: #fff; background: radial-gradient(circle at 50% 30%, rgba(255, 92, 112, .96), rgba(150, 20, 40, .96)); box-shadow: 0 0 0 3px rgba(255, 92, 112, .2), 0 4px 12px rgba(0, 0, 0, .5); }
+body[data-state="sleep"] #ctl, body.drag #ctl, #orb.gone ~ #ctl, #orb.bye ~ #ctl { opacity: 0; pointer-events: none; transform: translateY(-10px) scale(.85); }
 
 /* interaction */
 #orb:hover { --s: 1.07; }

@@ -1,4 +1,5 @@
-// The floating bubble: tap to talk (or stop), drag anywhere, drop on the bin to put it away.
+// The floating bubble: tap to talk (or stop), drag anywhere, drop on the bin to put it away. While J.A.S.S.I is
+// awake two small buttons sit under it: mute the microphone, and stop J.A.S.S.I.
 // The app follows the real mouse during a drag (src/bubble.rs, bubble_grab): a window that never takes focus
 // can't count on the page's own drag events. This page draws the states and animates the settle.
 (function () {
@@ -34,6 +35,14 @@
       })();
     },
   };
+
+  ["mute", "stop"].forEach(function (id) {
+    document.getElementById(id).addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      invoke("bubble_tap", { action: id }).catch(function () {});
+    });
+  });
 
   orb.addEventListener("pointerdown", function (e) {
     if (e.button !== 0) return;

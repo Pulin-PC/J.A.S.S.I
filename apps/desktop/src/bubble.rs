@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, LogicalPosition, Manager, State, Webview, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, Webview, WebviewUrl, WebviewWindowBuilder};
 
 /// The bubble window: a 52 pt orb plus room for its glow.
 pub const SIZE: f64 = 84.0;
@@ -21,7 +21,9 @@ const BIN: f64 = 140.0;
 /// The caption beside the bubble: live words, then the reply. Clicks pass through it.
 const CAP_W: f64 = 300.0;
 const CAP_H: f64 = 72.0;
-const STATES: &[&str] = &["sleep", "listening", "thinking", "speaking"];
+/// Extra window height for the two small buttons under the orb (mute, stop), shown while J.A.S.S.I is awake.
+const CTRL: f64 = 32.0;
+const STATES: &[&str] = &["sleep", "listening", "thinking", "speaking", "muted"];
 
 /// Where the bubble last rested (top-left, logical points). Kept for this run of the app.
 static AT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
@@ -168,6 +170,10 @@ pub fn jn_bubble(app: AppHandle, webview: Webview, shell: State<Shell>, args: Bu
             return fail("bad_args");
         }
         tell(&app, "bubble", format!("window.jb&&jb.state({})", json!(s)));
+        // Asleep the window is just the orb, so nothing invisible catches clicks; awake it also holds the buttons.
+        if let Some(w) = app.get_webview_window("bubble") {
+            let _ = w.set_size(LogicalSize::new(SIZE, if s == "sleep" { SIZE } else { SIZE + CTRL }));
+        }
     }
     match args.visible {
         Some(true) => show(&app),
@@ -194,13 +200,18 @@ fn from_bubble(webview: &Webview) -> bool {
     webview.label() == "bubble"
 }
 
-/// A tap on the bubble: talk now, or stop.
+/// A tap on the bubble: talk now, or stop. With `action` "mute" or "stop": one of the two small buttons under it.
 #[tauri::command]
-pub fn bubble_tap(app: AppHandle, webview: Webview) -> Value {
+pub fn bubble_tap(app: AppHandle, webview: Webview, action: Option<String>) -> Value {
     if !from_bubble(&webview) {
         return fail("not_allowed");
     }
-    shell::emit(&app, json!({ "type": "bubble", "action": "tap" }));
+    let action = match action.as_deref() {
+        Some("mute") => "mute",
+        Some("stop") => "stop",
+        _ => "tap",
+    };
+    shell::emit(&app, json!({ "type": "bubble", "action": action }));
     ok()
 }
 
@@ -302,7 +313,7 @@ pub fn bubble_grab(app: AppHandle, webview: Webview) -> Value {
         };
         let (px, py) = (last.0 + vx * 0.12, last.1 + vy * 0.12);
         let tx = if px + SIZE / 2.0 < sw / 2.0 { EDGE } else { sw - SIZE - EDGE };
-        let ty = py.clamp(30.0, sh - SIZE - 30.0);
+        let ty = py.clamp(30.0, sh - SIZE - CTRL - 30.0); // room for the buttons under it
         // Spring-like glide there (ease-out-back), about 60 moves a second.
         let ease = |t: f64| {
             let c = 1.3;

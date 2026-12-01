@@ -12,7 +12,19 @@
   <i class="arc"></i>
   <i class="shell"></i>
   <i class="core"></i>
+  <i class="slash"></i>
   <i class="glint"></i>
+</div>
+<!-- Shown while J.A.S.S.I is awake (not asleep): mute the microphone, or stop J.A.S.S.I until the next tap or "Jassi". -->
+<div id="ctl">
+  <button id="mute" type="button" aria-label="Mute the microphone" title="Mute">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/><path class="off" d="M4 4l16 16"/>
+    </svg>
+  </button>
+  <button id="stop" type="button" aria-label="Stop J.A.S.S.I" title="Stop">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.2" fill="currentColor"/></svg>
+  </button>
 </div>
 <script src="bubble.js"></script>
 </body>
