@@ -5,7 +5,7 @@ These rules apply to everyone's Claude (Pulin, Gatik, Aditi, …) in every branc
 ## 1. Working code is frozen
 
 **Gatik, Aditi: tell your Claude to read this file before every change.** If your change needs to touch anything in
-section 2, ask Pulin first.
+section 2, ask Pulin first. **New features go out only after Pulin has tested them on his Mac (section 4).**
 
 When Pulin says a feature **works**, that code is frozen.
 
@@ -45,3 +45,16 @@ Add a line here every time Pulin confirms something works.
 - Updates must never ask again for permissions, passwords or Keychain access (Mac releases keep the same signing
   certificate).
 - Commits are made as the person, with no AI co-author lines.
+
+## 4. Pulin tests new features on his Mac before they go out
+
+Added 1 Dec 2026. Nothing new reaches everyone until Pulin has tried it on his Mac and said it's approved.
+
+- Build and test the feature on your own computer first.
+- Until Pulin approves, **do not push it to the shared branches** (`main`, `own-computer`, `own-computer-desktop`,
+  `own-computer-android`, `native-*`), and **do not ship it** (no `release-web.sh`, no `release.sh`). To hand it
+  to Pulin, push it to your own branch (for example `feat/aditi-…` or `feat/gatik-…`) and tell him what to test.
+- Pulin tests a test copy run from that branch, on its own port and with its own data folder (for example
+  `PORT=7788 JASSI_DATA=<a new folder> npm start`), so his installed app is never touched.
+- Only after he says it's approved: merge or push to the shared branch, then ship. When he approves something,
+  add it to section 2.
