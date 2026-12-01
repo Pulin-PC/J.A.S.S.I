@@ -1,0 +1,82 @@
+/* Jobs screen (public/jobs.js): background jobs and brain settings. A panel from the right; sits under approval cards (z 40). */
+#btn-jobs { position: relative; }
+#jobs-count { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font: 700 11px/18px var(--mono); font-style: normal;
+  color: #01060c; background: var(--c1, #46ecff); box-shadow: 0 0 10px rgba(70, 236, 255, .5); }
+#jobs-count.ask { background: var(--amber); box-shadow: 0 0 12px rgba(255, 181, 71, .6); animation: jobs-pulse 1.6s ease-in-out infinite; }
+@keyframes jobs-pulse { 50% { transform: scale(1.18); } }
+
+#jobs { position: fixed; inset: 0; z-index: 35; background: rgba(1, 6, 12, .55); backdrop-filter: blur(3px); opacity: 0; transition: opacity .2s ease; }
+#jobs.on { opacity: 1; }
+#jobs button, #jobs select, #jobs input { font: inherit; color: inherit; }
+#jobs button { cursor: pointer; }
+.jobs-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 18px 18px 14px;
+  color: var(--text); font: 500 16px/1.4 var(--ui); background: linear-gradient(180deg, rgba(3, 18, 30, .97), rgba(1, 8, 14, .98)); border-left: 1px solid var(--line);
+  box-shadow: -18px 0 60px rgba(0, 0, 0, .5); transform: translateX(24px); transition: transform .28s cubic-bezier(.2, .8, .2, 1); overflow: hidden; }
+#jobs.on .jobs-panel { transform: none; }
+.jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.jobs-head b { display: block; font: 700 18px var(--display); letter-spacing: .22em; color: var(--c1, #46ecff); text-shadow: 0 0 18px rgba(70, 236, 255, .4); }
+.jobs-head small { color: var(--dim); font-size: 14px; }
+.jobs-x { width: 40px; height: 40px; border-radius: 20px; background: rgba(4, 24, 38, .7); border: 1px solid var(--line); }
+.jobs-x:hover { border-color: var(--c1, #46ecff); }
+
+.jobs-new { display: flex; gap: 8px; }
+.jobs-new input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border-radius: 10px; background: rgba(4, 24, 38, .6); border: 1px solid var(--line); outline: none; }
+.jobs-new input:focus { border-color: var(--c1, #46ecff); box-shadow: 0 0 0 3px rgba(70, 236, 255, .12); }
+.jobs-new button, .jobs-btns button, .jobs-row button { height: 44px; padding: 0 16px; border-radius: 10px; background: rgba(4, 24, 38, .7); border: 1px solid var(--line); font-weight: 600; letter-spacing: .03em; white-space: nowrap; }
+.jobs-new button, .jobs-btns .yes { background: rgba(70, 236, 255, .14); border-color: var(--c1, #46ecff); color: var(--c1, #46ecff); }
+.jobs-btns button:hover, .jobs-new button:hover, .jobs-row button:hover { border-color: var(--c1, #46ecff); }
+.jobs-btns button:disabled { opacity: .5; }
+
+.jobs-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; overscroll-behavior: contain; }
+.jobs-empty { color: var(--dim); padding: 24px 6px; text-align: center; }
+.jobs-card { --tone: var(--dim); border: 1px solid var(--line); border-left: 3px solid var(--tone); border-radius: 12px; background: var(--panel); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.jobs-card.t-run { --tone: var(--c1, #46ecff); } .jobs-card.t-ask { --tone: var(--amber); } .jobs-card.t-ok { --tone: var(--green); } .jobs-card.t-bad { --tone: var(--red); }
+.jobs-card header { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.jobs-card header > div { flex: 1; min-width: 0; }
+.jobs-card header b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+.jobs-card.open header b { white-space: normal; }
+.jobs-card header small { color: var(--tone); font-size: 13px; letter-spacing: .03em; }
+.jobs-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 10px var(--tone); flex: none; }
+.t-run .jobs-dot { animation: jobs-pulse 1.4s ease-in-out infinite; }
+.jobs-tag { flex: none; font: 600 11px var(--mono); color: var(--dim); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; white-space: nowrap; }
+.jobs-task { margin: 0; color: var(--dim); font-size: 14px; }
+.jobs-plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 15px; }
+.jobs-plan li::before { content: "○"; display: inline-block; width: 20px; color: var(--dim); }
+.jobs-plan li.done { color: var(--dim); } .jobs-plan li.done::before { content: "●"; color: var(--green); }
+.jobs-log { list-style: none; margin: 0; padding: 0; font-size: 14px; color: var(--dim); display: flex; flex-direction: column; gap: 2px; }
+.jobs-log time { font: 500 11px var(--mono); margin-right: 8px; opacity: .7; }
+.jobs-log .k-ask, .jobs-log .k-wait { color: var(--amber); } .jobs-log .k-done, .jobs-log .k-ok { color: var(--green); } .jobs-log .k-fail, .jobs-log .k-no, .jobs-log .k-miss { color: var(--red); }
+.jobs-result { white-space: pre-wrap; padding: 10px 12px; border-radius: 8px; background: rgba(77, 255, 176, .06); border: 1px solid rgba(77, 255, 176, .2); font-size: 15px; }
+.jobs-result.bad { background: rgba(255, 77, 99, .07); border-color: rgba(255, 77, 99, .3); }
+.jobs-ask { padding: 10px 12px; border-radius: 10px; background: rgba(255, 181, 71, .08); border: 1px solid rgba(255, 181, 71, .4); display: flex; flex-direction: column; gap: 6px; }
+.jobs-ask-t { font: 700 11px var(--display); letter-spacing: .16em; color: var(--amber); text-transform: uppercase; }
+.jobs-ask p { margin: 0; color: var(--dim); font-size: 14px; white-space: pre-wrap; }
+.jobs-btns { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.jobs-btns.foot:empty { display: none; }
+.jobs-files { display: flex; gap: 6px; flex-wrap: wrap; }
+.jobs-file { height: 32px; padding: 0 10px; border-radius: 8px; background: rgba(4, 24, 38, .7); border: 1px solid var(--line); font: 500 12px var(--mono); }
+.jobs-doc { margin: 0; max-height: 46vh; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 12px; border-radius: 8px; background: rgba(1, 6, 12, .7); border: 1px solid var(--line); font: 400 13px/1.5 var(--mono); }
+
+.jobs-set { border-top: 1px solid var(--line); padding-top: 10px; }
+.jobs-set summary { cursor: pointer; font: 700 12px var(--display); letter-spacing: .16em; color: var(--dim); min-height: 32px; display: flex; align-items: center; }
+.jobs-set[open] summary { color: var(--c1, #46ecff); }
+.jobs-set > div { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; max-height: 44vh; overflow-y: auto; }
+.jobs-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
+.jobs-row > div { grid-column: 1 / -1; } .jobs-row output { grid-column: 1 / -1; font-size: 14px; color: var(--dim); min-height: 0; }
+.jobs-row output.ok { color: var(--green); } .jobs-row output.bad { color: var(--red); }
+.jobs-row small, .jobs-check small, .jobs-always small { display: block; color: var(--dim); font-size: 13px; }
+.jobs-row select { height: 44px; min-width: 0; padding: 0 10px; border-radius: 10px; background: rgba(4, 24, 38, .9); border: 1px solid var(--line); }
+.jobs-check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+.jobs-check input { width: 20px; height: 20px; margin-top: 3px; accent-color: var(--c1, #46ecff); }
+.jobs-always { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.jobs-always button { height: 30px; padding: 0 10px; border-radius: 15px; background: rgba(4, 24, 38, .7); border: 1px solid var(--line); font-size: 13px; }
+
+.jobs-toasts { position: fixed; z-index: 38; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100% - 32px)); pointer-events: none; }
+.jobs-toast { pointer-events: auto; cursor: pointer; padding: 12px 14px; border-radius: 12px; color: var(--text); font: 500 15px/1.35 var(--ui); background: rgba(3, 18, 30, .96);
+  border: 1px solid var(--green); box-shadow: 0 10px 40px rgba(0, 0, 0, .5); animation: jobs-in .3s cubic-bezier(.2, .8, .2, 1); }
+.jobs-toast.ask { border-color: var(--amber); } .jobs-toast.bad { border-color: var(--red); }
+.jobs-toast b { display: block; font: 700 11px var(--display); letter-spacing: .14em; margin-bottom: 3px; }
+.jobs-toast span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--dim); }
+@keyframes jobs-in { from { opacity: 0; transform: translateY(10px); } }
+@media (prefers-reduced-motion: reduce) { #jobs, .jobs-panel, .jobs-toast, #jobs-count.ask, .t-run .jobs-dot { transition: none; animation: none; } }
+@media (max-width: 600px) { .jobs-panel { padding: 14px 12px 10px; border-left: 0; } .jobs-row { grid-template-columns: 1fr 1fr; } .jobs-row button { grid-column: 1 / -1; } }
