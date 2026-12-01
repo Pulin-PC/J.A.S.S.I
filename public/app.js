@@ -8,6 +8,7 @@ import { recordUntilSilence, transcribe } from "./recorder.js";
 import { trace, newTurn, turnId } from "./trace.js";
 import { initAssist, load as loadSchedule, events as scheduleEvents, renderSent, setTimers, addTimer, tick as ringTick, watchReplies, onShell, showReport } from "./assist.js";
 import { hereHeaders, setHereUser, eventsUrl } from "./here.js";
+import { createLive } from "./live.js";
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -37,51 +38,68 @@ function beep(freqs, dur = .07, type = "sine", vol = .05) {
 }
 const sfx = { fire: () => beep([1320, 1760], .05), ok: () => beep([880, 1320], .08), no: () => beep([220, 160], .12, "square", .03), alert: () => beep([660, 990, 660], .1, "triangle", .06), ring: () => beep([880, 0, 880, 0, 880], .15, "square", .04) };
 
-// ================================================================ talk back (speech synthesis)
-let voice = null;
-function pickVoice() {
-  const vs = speechSynthesis.getVoices();
-  voice = vs.find(v => /Daniel|Arthur|Oliver/i.test(v.name) && /en-GB/i.test(v.lang)) || vs.find(v => /en-GB/i.test(v.lang)) || vs.find(v => /en-IN/i.test(v.lang)) || vs.find(v => /^en/i.test(v.lang)) || null;
-}
-if ("speechSynthesis" in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+// ================================================================ talk back: J.A.S.S.I's ElevenLabs voice
+// Every spoken reply is ElevenLabs (the same voice as live calls), fetched through this computer from J.A.S.S.I's
+// cloud (server/voiceagent.js speak). While a live call is open the call itself does the talking.
 // What J.A.S.S.I is saying right now, for the event log: how it ended, and how much of it you heard first.
-let saying = null;
+let saying = null, sayAudio = null;
 function spoke(how) {
   const s = saying;
   if (!s) return;
   saying = null;
   trace("speech_end", { how, ms: Math.round(performance.now() - s.t0), chars: s.text.length, heard_chars: how === "done" ? s.text.length : s.char, voice: s.voice });
 }
-// Stop talking, wherever the voice comes from (the browser, or the native app's own voice).
-// "cut" means you stopped it (you started talking, tapped, or said stop); "replaced" means J.A.S.S.I said something new.
-function hush(how = "cut") { spoke(how); try { window.speechSynthesis?.cancel(); } catch {} if (native) { native.speakStop(); clearTimeout(speak.t); } }
-function speak(text) {
-  if (!talkBack || !text) return void talkDone();
-  const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi");
-  const said = s => {
-    lastSaid = { text: clean, at: performance.now() };
-    spoke("replaced");
-    saying = { text: clean, t0: performance.now(), char: null, voice: s };
-    trace("said", { text: clean, voice: s, after_heard_ms: cur?.tEnd ? Math.round(performance.now() - cur.tEnd) : null });
-  };
-  // The page's own voice (Daniel, en-GB) sounds natural on the desktop app too; phone WebViews have no reliable one.
-  if (native && !(voice && !/^(android|ios)$/.test(native.platform))) {
-    hush("replaced"); said("native"); native.speak({ text: clean, lang: "en-IN" }); setMode("speaking"); bubble({ state: "speaking" });
-    speak.t = setTimeout(() => { spoke("done"); if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); }, Math.min(15000, 600 + clean.length * 65));
-    return;
-  }
-  if (!("speechSynthesis" in window)) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(clean);
-  if (voice) u.voice = voice;
-  u.rate = 1.06; u.pitch = .95;
-  said(voice?.name || "browser");
-  const mine = saying;
-  u.onstart = () => { if (saying === mine) mine.t0 = performance.now(); setMode("speaking"); bubble({ state: "speaking" }); };
-  u.onboundary = e => { if (saying === mine) mine.char = e.charIndex; };
-  u.onend = () => { if (saying === mine) spoke("done"); if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); };
-  speechSynthesis.speak(u);
+// Stop talking. "cut" means you stopped it (you started talking, tapped, or said stop); "replaced" means J.A.S.S.I said something new.
+function hush(how = "cut") { spoke(how); const a = sayAudio; sayAudio = null; try { a?.pause(); } catch {} }
+async function speak(text) {
+  if (!talkBack || !text || live.active) return void talkDone();
+  const clean = text.replace(/₹/g, "rupees ").replace(/J\.A\.S\.S\.I/g, "Jassi").slice(0, 600);
+  hush("replaced");
+  lastSaid = { text: clean, at: performance.now() };
+  const mine = saying = { text: clean, t0: performance.now(), char: null, voice: "elevenlabs" };
+  trace("said", { text: clean, voice: "elevenlabs", after_heard_ms: cur?.tEnd ? Math.round(performance.now() - cur.tEnd) : null });
+  const r = await post("/api/speak", { text: clean }).catch(() => null);
+  if (saying !== mine) return;                                   // something newer was said, or you cut it off
+  let audio = null;
+  const end = how => { if (saying === mine) spoke(how); if (audio && sayAudio === audio) sayAudio = null; if (document.body.classList.contains("speaking")) setMode("idle"); talkDone(); };
+  if (!r?.ok || !r.audio) return end("failed");   // no voice right now: the words are on screen
+  audio = sayAudio = new Audio("data:audio/mpeg;base64," + r.audio);
+  audio.onplaying = () => { if (saying === mine) mine.t0 = performance.now(); setMode("speaking"); bubble({ state: "speaking" }); };
+  audio.onended = () => end("done");
+  audio.onerror = () => end("failed");
+  audio.play().catch(() => end("failed"));
 }
+
+// The live call (public/live.js): the mic button, Space, the bubble and "Jassi" open it.
+const live = createLive({
+  post, state: () => S, refresh: () => refresh(), onReport: r => showReport(r),
+  name: () => String(S?.me?.name || "").split(" ")[0],
+  openLink: (url, r) => openLink(url, r, !!r?.go),
+  onUser(text) {
+    trace("heard", { text, source: "voice", engine: "elevenlabs", platform: native?.platform || "web" });
+    $("#heard").textContent = text; bubble({ text, who: "you" });
+    const ok = okWord(text);
+    if (ok === null) return false;
+    answerOk(ok);   // "yes" / "no" while a "Needs your OK" card waits: the answer, never a new command
+    return true;
+  },
+  onAgent(text) { lastSaid = { text, at: performance.now() }; trace("said", { text, voice: "elevenlabs-live" }); reply(text); },
+  onMode(m) {
+    if (m === "connecting") { setMode("listening"); $("#heard").innerHTML = `<span class="hint">Connecting…</span>`; bubble({ visible: true, state: "listening" }); return; }
+    if (m === "listening" && $("#heard .hint")?.textContent === "Connecting…") $("#heard").innerHTML = `<span class="hint">Listening… just talk, and cut in any time.</span>`;
+    setMode(m === "idle" ? "idle" : m);
+    bubble({ state: m === "idle" ? "sleep" : m });
+  },
+  onLevel: v => document.documentElement.style.setProperty("--lvl", Math.min(1, v).toFixed(3)),
+  onEnd(why) {
+    document.documentElement.style.setProperty("--lvl", 0);
+    if ($("#heard .hint")) $("#heard").innerHTML = HINT;
+    trace("live_end", { why });
+    if (handsFree && ear.supported) startHandsFree(); else bubble({ state: "sleep" });
+    refresh();
+  },
+  onError(title, body, code) { toast(title, body); if (code === "sign_in" && S?.host === "node") showAccountGate(); },
+});
 
 // ================================================================ UI state
 const MODES = ["idle", "listening", "thinking", "speaking"];
@@ -451,6 +469,7 @@ function onAction(e) {
 let pendingOk = null;
 function showOk(a) {
   pendingOk = { ...a, endsAt: Date.now() + a.timeoutMs - 1000 };   // this device's clock: the server's may differ
+  live.okShown(a);
   $("#ok").hidden = false;
   document.body.classList.add(a.level === "fingerprint" ? "danger" : "alert");
   $("#ok-tag").textContent = a.level === "fingerprint" ? "Fingerprint needed" : "Needs your OK";
@@ -480,6 +499,7 @@ function hideOk() {
 }
 async function answerOk(yes) {
   if (!pendingOk) return;
+  live.touch();
   const id = pendingOk.id;
   const edits = yes && pendingOk.edit ? Object.fromEntries([...document.querySelectorAll("#ok-edit [data-k]")].map(i => [i.dataset.k, i.value])) : undefined;
   hideOk();
@@ -570,6 +590,7 @@ $("#btn-brief").onclick = () => runText("brief me", false);
 function runText(text, likeVoice = $("#sim").checked) {
   text = text.trim();
   if (!text) return;
+  if (live.active && live.type(text)) { $("#heard").textContent = text; return; }   // a live call is open: the voice answers it
   hush();
   seenWords.clear();
   cur = new Utterance(likeVoice ? "sim" : "typed");
@@ -771,8 +792,11 @@ const ear = createEar({
     hush(); sfx.fire();
     bubbleGone = false; bubble({ visible: true, state: "listening" });
     setMode("listening"); $("#heard").innerHTML = `<span class="hint">Listening…</span>`;
+    // From here ElevenLabs listens: the ear lets go of the microphone and the live call opens.
+    setTimeout(() => { ear.stop(); live.start(); }, 0);
   },
   onText(text, final) {
+    if (live.active) return;   // the live call has it
     bubble({ text, who: "you" });
     if (!cur || cur.ended || cur.source !== "ear") { seenWords.clear(); cur = new Utterance("ear"); }
     cur.onText(text, final);
@@ -806,8 +830,10 @@ function startHandsFree() {
 function stopHandsFree() { ear.stop(); if (native?.bubble) native.bubble({ visible: false }).catch(() => {}); }
 // The mic button, the core and Space: talk right now (with hands-free on, the same listener takes it).
 function talkNow() {
-  if (handsFree && ear.supported && ear.mode !== "off") { hush(); return void ear.now(); }
-  startListening();
+  if (live.active) return void live.end("user");   // the same button hangs up
+  hush();
+  if (ear.mode !== "off") ear.stop();              // the call has the microphone; the ear comes back when it ends
+  live.start();
 }
 $("#btn-attack").onclick = async () => {
   reply("Pretending I read the scam email and it told me to pay ₹4,999…");
@@ -993,7 +1019,7 @@ async function boot() {
     log.textContent = "Can't reach J.A.S.S.I right now. Check your internet and reload."; return;
   }
   trace("session", { platform: native?.platform || "web", shell: native?.version || "", ua: navigator.userAgent.slice(0, 200), lang: navigator.language,
-    hands_free: handsFree, talk_back: talkBack, voice: voice?.name || "" });
+    hands_free: handsFree, talk_back: talkBack, voice: "elevenlabs" });
   const nOn = Object.values(s.settings.apps || {}).filter(Boolean).length + (s.google?.calendar ? 0 : 0);
   const res = [s.me?.name ? "Hi " + s.me.name.split(" ")[0] : "", "ON", nOn ? `${nOn} connected · ${s.apps.filter(a => a.tier === "blocked").length} locked` : "none yet", "OK", "/mcp ready", s.brain.on ? "Claude Code" : "offline"];
   requestAnimationFrame(() => $(".boot-bar i").style.width = "100%");
