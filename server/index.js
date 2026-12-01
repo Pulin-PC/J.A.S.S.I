@@ -42,6 +42,7 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 rt.brainToken = process.env.BRAIN_TOKEN || crypto.randomBytes(24).toString("hex");
 const brainBus = makeBus();
 rt.brainLink = { count: () => brainBus.size, send: q => brainBus.emit("ask", q) };
+const activity = (await import("./activity.js")).attach();   // what J.A.S.S.I is doing right now, step by step, for the screen: /api/activity (server/activity.js)
 rt.origin = `http://localhost:${PORT}`;   // where connected apps send the browser back after sign-in
 
 // Real Google Calendar + Gmail, signed in on this computer only (server/localgoogle.js). Off until a Google
@@ -86,6 +87,7 @@ const relayApi = async (method, pathname, body, headers, query) => {
   if (pathname === "/api/access/decide" && method === "POST") { let b = {}; try { b = JSON.parse(body || "{}"); } catch {} return out(await access.decide(b.user_id, b.approve === true)); }
   if (method === "POST" && isVoiceRoute(pathname)) return out(await voiceRoute(pathname, body));   // J.A.S.S.I's voice on the phone
   if (pathname.startsWith("/api/jobs") && pathname !== "/api/jobs/mcp") { const r = await jobs.route(method, pathname, body, headers, query); if (r) return r; }   // the Jobs screen on the phone
+  if (pathname === "/api/activity") { const r = activity.route(method, pathname, body, headers, query); if (r) return r; }   // the live steps on the phone
   return api(method, pathname, body, headers, query);
 };
 relay = makeRelay({ account, api: relayApi, log: m => console.log("  [relay]", m),
@@ -193,6 +195,7 @@ const server = http.createServer(async (req, res) => {
     }
     // Native apps ask for a ticket before opening the browser; on your own computer there is nobody else to tell apart.
     if (url.pathname === "/api/auth/ticket") return json(200, { ticket: "local" });
+    if (url.pathname === "/api/activity" || url.pathname === "/api/brain/progress") { const r = activity.route(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams); if (r) return send(r); }
     if (url.pathname.startsWith("/api/jobs")) { const r = await jobs.route(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams); if (r) return send(r); }
     if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/auth/mcp/callback") {
       const r = await api(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams);

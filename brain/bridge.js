@@ -177,7 +177,7 @@ function onLine(w, line) {
   if (ev.type === "assistant") {
     for (const b of ev.message?.content || []) {
       if (b.type === "text") w.text += b.text;
-      if (b.type === "tool_use") log(`${short(w.uid)} tool:`, b.name.replace("mcp__jassi__", ""));
+      if (b.type === "tool_use") { log(`${short(w.uid)} tool:`, b.name.replace("mcp__jassi__", "")); progress(w.current, b); }
     }
   } else if (ev.type === "result") {
     const say = (String(ev.result || "") || w.text).trim();
@@ -208,6 +208,14 @@ function next(w) {
   const carry = w.carry; w.carry = "";
   w.proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: `[now: ${stamp} IST · epoch ms ${now.getTime()}]\n${who}${carry}${w.current.text}` } }) + "\n");
   log(`${short(w.uid)} asked:`, w.current.text.slice(0, 80));
+}
+
+// What the brain is doing right now, for the screen that asked (server/activity.js). Never waited for: a question
+// goes on the same whether or not this arrives.
+function progress(q, b) {
+  if (!q) return;
+  fetch(URL_ + "/api/brain/progress", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + TOKEN },
+    body: JSON.stringify({ id: q.id, uid: q.uid, name: b.name, input: b.input }) }).catch(() => {});
 }
 
 async function reply(q, say) {

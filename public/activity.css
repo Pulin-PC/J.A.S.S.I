@@ -1,0 +1,24 @@
+/* What J.A.S.S.I is doing right now (public/activity.js): the moving map of steps and memory notes around the
+   figure, and the one-line status under it. Nothing here takes a click except the status line itself. */
+#act-map { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; opacity: 0; transition: opacity .5s ease; }
+#act-map.on { opacity: 1; }
+
+#act-line { position: fixed; left: 50%; z-index: 4; transform: translate(-50%, 8px); display: inline-flex; align-items: center; gap: 10px;
+  max-width: min(680px, calc(100vw - 28px)); padding: 7px 14px 7px 11px; border: 1px solid rgba(70, 236, 255, .28); border-radius: 999px;
+  background: rgba(3, 18, 30, .78); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: var(--text, #d9f7ff);
+  font: 600 14px/1.2 var(--ui, system-ui, sans-serif); letter-spacing: .02em; white-space: nowrap; cursor: pointer;
+  opacity: 0; visibility: hidden; transition: opacity .35s ease, transform .35s ease, visibility 0s linear .35s, border-color .3s ease; }
+#act-line.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s; }
+#act-line i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--amber, #ffb547); box-shadow: 0 0 10px currentColor; color: var(--amber, #ffb547); animation: act-beat 1.1s ease-in-out infinite; }
+#act-line b { flex: none; font: 700 11px/1 var(--display, system-ui, sans-serif); letter-spacing: .16em; color: var(--amber, #ffb547); }
+#act-line span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#act-line small { flex: none; font: 500 12px/1 var(--mono, ui-monospace, monospace); color: var(--dim, #93c1d1); }
+#act-line.ask { border-color: rgba(255, 181, 71, .7); }
+#act-line.ok i, #act-line.ok b { color: var(--green, #4dffb0); background-color: transparent; }
+#act-line.ok i { background: var(--green, #4dffb0); animation: none; }
+#act-line.bad i, #act-line.bad b { color: var(--red, #ff4d63); }
+#act-line.bad i { background: var(--red, #ff4d63); animation: none; }
+@keyframes act-beat { 0%, 100% { transform: scale(.7); opacity: .65; } 50% { transform: scale(1.15); opacity: 1; } }
+
+@media (max-width: 560px) { #act-line { max-width: calc(100vw - 84px); font-size: 13px; padding: 6px 12px 6px 10px; gap: 8px; }   /* clear of the two edge tabs */ #act-line small { display: none; } }
+@media (prefers-reduced-motion: reduce) { #act-line i { animation: none; } #act-map, #act-line { transition: none; } }
