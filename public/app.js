@@ -1,7 +1,7 @@
 // J.A.S.S.I dashboard: live speech -> reflex parser (mid-sentence) -> server tools (through the safety guard).
 import { RELAY } from "./relay.js";   // the phone app: /api calls go to your computer (public/relay.js). Must stay first.
 import { Parser, STABLE_MS, ENGINES, SITES } from "./reflex.js";
-import { initSetup, showSignin, showAccountGate, openOnboarding, openSettings, closeSettings } from "./setup.js";
+import { initSetup, showSignin, showAccountGate, openOnboarding, openSettings, closeSettings, scanDevice } from "./setup.js";
 import { native, onNative } from "./native.js";
 import { createEar } from "./ear.js";
 import { recordUntilSilence, transcribe } from "./recorder.js";
@@ -1041,11 +1041,14 @@ async function boot() {
 const deviceKey = () => "jassi.device.local";   // as in the approved 12am build: one id per device, not per signed-in email
 async function ensurePaired() {
   if (!native || native.platform === "ios" || !S) return;
+  // 0.5.1 to 0.5.3 kept this device's id under the signed-in email: carry it over, so the device keeps its pairing and app list.
+  const old = S.me?.email && LS.get("jassi.device." + S.me.email);
+  if (!LS.get(deviceKey()) && old) { LS.set(deviceKey(), old); reconnect(); }
   // Paired means the server hears this app polling, not just that we remember an id: the app can lose its token
   // (Keychain wiped, a rebuild, a 401). Give a freshly opened app a few seconds to check in, then pair again.
   const have = LS.get(deviceKey());
   const online = devs => (devs || []).some(d => d.id === have && d.online);
-  if (have && online(S.devices)) return;
+  if (have && online(S.devices)) return keepScan(have);
   const known = have && (S.devices || []).some(d => d.id === have);
   // Without screen control the phone never "checks in": that's normal, so its pairing (and its reminders) stay.
   // A Mac or Windows PC checks in without any permission (music, volume, links need none), so offline there means unpaired.
@@ -1060,8 +1063,10 @@ async function ensurePaired() {
   const r = await post("/api/device/pair", { platform: native.platform, name: names[native.platform] || "Device", replaces: have || "" });
   if (!r.token) return;
   const ok = await native.pair({ server: location.origin, deviceId: r.deviceId, token: r.token }).catch(() => null);
-  if (ok?.ok) { LS.set(deviceKey(), r.deviceId); reconnect(); } else post("/api/device/unpair", { deviceId: r.deviceId });
+  if (ok?.ok) { LS.set(deviceKey(), r.deviceId); reconnect(); keepScan(r.deviceId); } else post("/api/device/unpair", { deviceId: r.deviceId });
 }
+// A device with a new id has no app list on the server yet, so WhatsApp etc. can't be found on it: look at its apps now.
+function keepScan(id) { if (!(S?.scans || {})[id]) scanDevice().catch(() => {}); }
 async function unpair() {
   if (!native) return;
   const id = LS.get(deviceKey());
