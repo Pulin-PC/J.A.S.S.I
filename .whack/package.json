@@ -1,0 +1,16 @@
+{
+  "name": "whack-tools",
+  "version": "1.0.0",
+  "description": "wHACKiest commit classification (git hooks) and a project-aware README generator (GitHub Action).",
+  "type": "module",
+  "bin": { "whack": "bin/whack.js" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "readme": "node bin/whack.js readme --write"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.10.0"
+  }
+}
