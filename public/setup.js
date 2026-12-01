@@ -29,6 +29,33 @@ export function showSignin(info) {
   if (RELAY) phoneSignin(info);
 }
 
+// Mac and Windows app, nobody signed in yet: ask for the Google sign-in right away (it is what lets the phone link and
+// voice be approved). "Not now" skips it until the app is opened again.
+export function showAccountGate() {
+  if (!$("#signin").hidden) return;   // already asking
+  $("#signin").hidden = false;
+  $("#boot").classList.add("gone");
+  $("#signin-invite").hidden = true; $("#dev-login").hidden = true;
+  const btn = $("#google-btn"), msg = $("#signin-error"), foot = document.querySelector(".signin-foot");
+  const say = t => { msg.hidden = !t; msg.textContent = t || ""; };
+  $("#signin .signin-lead").textContent = "Sign in with Google to start. Your phone link and voice switch on once the owner of J.A.S.S.I approves you.";
+  if (foot) foot.innerHTML = `Invite only · <a href="#" id="signin-skip">Not now</a>`;
+  btn.removeAttribute("href");
+  btn.onclick = e => {
+    e.preventDefault(); say("");
+    const url = location.origin + "/auth/account/start" + (native ? "?app=1" : "");
+    if (native) native.openExternal(url); else location.href = url;
+    btn.lastChild.textContent = "Waiting for sign-in…";
+    let n = 0;
+    const t = setInterval(async () => {
+      const b = await fetch("/api/account").then(r => r.json()).catch(() => null);
+      if (b?.signedIn) { clearInterval(t); location.reload(); }
+      else if (++n > 150) { clearInterval(t); btn.lastChild.textContent = "Sign in with Google"; say("Sign-in didn't finish. Please try again."); }
+    }, 2000);
+  };
+  $("#signin-skip").onclick = e => { e.preventDefault(); try { sessionStorage.setItem("jassi.skipSignin", "1"); } catch {} $("#signin").hidden = true; };
+}
+
 // The phone app: J.A.S.S.I runs on your computer. Sign in with the same Google account as on the computer, and the
 // phone finds it. If the computer is off or asleep, say so and offer to try again.
 function phoneSignin(info) {

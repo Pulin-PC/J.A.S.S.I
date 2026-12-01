@@ -1,7 +1,7 @@
 // J.A.S.S.I dashboard: live speech -> reflex parser (mid-sentence) -> server tools (through the safety guard).
-import "./relay.js";   // the phone app: /api calls go to your computer (public/relay.js). Must stay first.
+import { RELAY } from "./relay.js";   // the phone app: /api calls go to your computer (public/relay.js). Must stay first.
 import { Parser, STABLE_MS, ENGINES, SITES } from "./reflex.js";
-import { initSetup, showSignin, openOnboarding, openSettings, closeSettings } from "./setup.js";
+import { initSetup, showSignin, showAccountGate, openOnboarding, openSettings, closeSettings } from "./setup.js";
 import { native, onNative } from "./native.js";
 import { createEar } from "./ear.js";
 import { recordUntilSilence, transcribe } from "./recorder.js";
@@ -884,6 +884,7 @@ async function refresh() {
   if (res.status === 403) { const j = await res.json().catch(() => ({})); if (j.error === "not_approved") { showSignin({ ...j, unreachable: true }); throw new Error("not approved"); } }
   S = await res.json();
   setHereUser(S.me?.email);
+  if (S.host === "node" && !RELAY && native && !S.me?.email && !(() => { try { return sessionStorage.getItem("jassi.skipSignin"); } catch { return null; } })()) showAccountGate();
   parser = new Parser(S.contacts, S.blocked);
   setTimers(S.timers);
   renderMoney(); renderDiary(); updateStats(); renderApps(); renderMe(); renderSent();
