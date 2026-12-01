@@ -203,7 +203,7 @@ export async function scanDevice() {
 const connecting = new Set();   // local apps being connected right now
 let refreshed = false;           // this device's app list was looked at again since J.A.S.S.I opened
 // This device's own app list (each device keeps its own on the server).
-const myDeviceId = () => LS.get("jassi.device." + (ctx.getS()?.me?.email || "local")) || "";
+const myDeviceId = () => LS.get("jassi.device.local") || "";
 function myScan(S) {
   const all = S.scans || {}, id = myDeviceId();
   return all[id] || all["p:" + native.platform] || Object.values(all).filter(s => s.platform === native.platform).sort((a, b) => b.at - a.at)[0] || null;

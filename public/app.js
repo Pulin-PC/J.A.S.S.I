@@ -883,7 +883,7 @@ async function refresh() {
   // …or this account is still waiting for the owner's yes (invite only).
   if (res.status === 403) { const j = await res.json().catch(() => ({})); if (j.error === "not_approved") { showSignin({ ...j, unreachable: true }); throw new Error("not approved"); } }
   S = await res.json();
-  setHereUser(S.me?.email);
+  setHereUser("");   // this device's id is kept under "local", as in the approved 12am build (keyed by email, approval cards went to a stream nobody watched)
   // The stream opened before we knew who is signed in (device id kept per person): if this device's id changed with
   // it, open the stream anew so its "needs your OK" cards arrive here.
   if (es && esUrl !== eventsUrl()) reconnect();
@@ -1025,7 +1025,7 @@ async function boot() {
   ready();
 }
 // ---- native apps: pair this device once per person, so the server can ask it to work on screen (never on iPhone)
-const deviceKey = () => "jassi.device." + (S?.me?.email || "local");
+const deviceKey = () => "jassi.device.local";   // as in the approved 12am build: one id per device, not per signed-in email
 async function ensurePaired() {
   if (!native || native.platform === "ios" || !S) return;
   // Paired means the server hears this app polling, not just that we remember an id: the app can lose its token
