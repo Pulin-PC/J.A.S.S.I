@@ -47,6 +47,11 @@ Add a line here every time Pulin confirms something works.
   test payment link and writes "Paid" in the diary once Razorpay says it's paid. Code paths: `server/razorpay.js`,
   `payRazorpay` and the `pay` tool's `run` in `server/tools.js`, the Razorpay lines in `server/index.js`, the
   `razorpay:` line in `snapshot()` in `server/api.js`, and the J.A.S.S.I Pay tile note in `public/setup.js`.
+- **The particle-figure look** (approved 2 Dec 2026, web pack 0.5.5+9cbc5b3): the main screen is a purple contour-line bust
+  with an orange-gold face and veins, made of particles; it forms from a spark, rests as a ball, greets you, follows
+  listening/working/talking, and loosens a little under the mouse. Apps, schedule, diary and money slide in from the
+  left, the activity feed from the right. Code paths: `public/holo.js`, `public/holo.css`, and the layout in
+  `public/index.html`. Don't redesign the body without asking Pulin: he went through several before approving this one.
 
 ## 3. Other standing rules
 
