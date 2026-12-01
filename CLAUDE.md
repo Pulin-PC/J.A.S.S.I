@@ -41,6 +41,12 @@ Add a line here every time Pulin confirms something works.
   also updates linked People/App notes, and the Memory button shows them as a live map with search, filters and
   "Open in Obsidian". Code paths: `server/vault.js`, `server/memory.js`, `public/memory.js`, `public/memory.css`,
   the `rt.memoryRoute` line in `server/api.js`, and the vault lines in `server/index.js`.
+- **Live voice turn-taking and the bubble's mute and stop** (approved 2 Dec 2026, Mac/Windows 0.5.10, Android 0.5.10):
+  J.A.S.S.I never hears itself (the mic is shut while it works and talks, plus a short tail), stops listening the
+  moment you finish a sentence, and closes the call after 5 s of silence. The bubble shows mute and stop while awake,
+  an amber muted look, and the reply word by word in its caption. Code paths: `public/live.js`, the voice part of
+  `public/app.js` (`createLive` hooks, `onNative("bubble")`), `apps/desktop/src/bubble.rs`, `apps/desktop/ui/bubble.*`,
+  and on Android `Bubble.kt`, `BubbleViews.kt` (`ControlsView`), `BubbleGeometry.kt`, `Presence.kt`.
 
 ## 3. Other standing rules
 
