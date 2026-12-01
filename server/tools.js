@@ -1,7 +1,8 @@
 // The plugs: every tool J.A.S.S.I can use, one shape for all of them.
 // The same list is served to the dashboard, the AI brain and any MCP client (server/mcp.js).
 // call() is the ONLY way to run a tool: it asks the guard, waits for your OK when needed, runs, and writes the diary.
-import { decide, looksLikeInjection, screenRisk } from "./guard.js";
+import { decide, looksLikeInjection, screenRisk, LIMITS } from "./guard.js";
+import { watchLink } from "./razorpay.js";
 import { rt, hhmm, hereScope } from "./runtime.js";
 import { businessMetrics } from "./metrics.js";
 import { SITES, APP_ALIAS } from "../public/reflex.js";
@@ -143,6 +144,33 @@ async function onDevice(op, args, target = {}) {
   return r;
 }
 
+// J.A.S.S.I Pay with Razorpay test keys (server/razorpay.js). The guard has already said yes by now.
+// Under your "pay on its own" limit: paid from your J.A.S.S.I allowance (stands in for UPI Reserve Pay) and written
+// down on Razorpay as a test order. At or over it: a Razorpay test payment link opens and you pay it yourself;
+// J.A.S.S.I watches the link and writes it in the diary once it's paid. Test mode only: no real money moves.
+async function payRazorpay(a, rp) {
+  const amount = Number(a.amount), ref = uid("jassi"), note = a.note || "";
+  const autoUnder = Math.min(Number(rt.state.settings?.autoPayUnder ?? LIMITS.autoPayUnder) || 0, LIMITS.autoPayUnder);
+  if (amount < autoUnder) {
+    const o = await rp.order({ amount, to: a.to, note, ref });
+    const p = { id: o.id, to: a.to, amount, note, at: Date.now(), mode: "test", via: "razorpay order" };
+    rt.state.payments.push(p); rt.addSpent(amount); rt.save();
+    return { say: `Paid ${inr(amount)} to ${a.to} from your J.A.S.S.I allowance. Razorpay test order ${o.id}: no real money moved.`, ...p };
+  }
+  const l = await rp.link({ amount, to: a.to, note, ref });
+  watchLink(rp, l.id, status => {
+    if (status === "paid") {
+      rt.state.payments.push({ id: l.id, to: a.to, amount, note, at: Date.now(), mode: "test", via: "razorpay link" });
+      rt.addSpent(amount); rt.save();
+      rt.diary({ title: `Paid ${inr(amount)} to ${a.to}`, tool: "pay", origin: "you", decision: "paid", result: `Paid on Razorpay's page (test payment link ${l.id}). No real money moved.` });
+    } else {
+      rt.diary({ title: `Not paid: ${inr(amount)} to ${a.to}`, tool: "pay", origin: "you", decision: "not paid", result: `Razorpay test payment link ${l.id} ${status === "unknown" ? "wasn't paid in time" : "was " + status}.` });
+    }
+  });
+  return { say: `Here's Razorpay's payment page for ${inr(amount)} to ${a.to}. Pay there with the test UPI ID success@razorpay. It's test mode, so no real money moves. I'll note it in the diary once it's paid.`,
+    open: l.short_url, linkId: l.id, to: a.to, amount, mode: "test", via: "razorpay link" };
+}
+
 const S = (props, required = []) => ({ type: "object", properties: props, required });
 const str = d => ({ type: "string", description: d });
 
@@ -172,6 +200,7 @@ export const TOOLS = [
     title: a => `Pay ${inr(a.amount)} to ${a.to}`,
     check: a => need(a.to, "Who should I pay?"),
     run(a) {
+      if (rt.razorpay?.ready) return payRazorpay(a, rt.razorpay);   // Razorpay test keys set: real test orders and links
       const p = { id: uid("pay_test"), to: a.to, amount: Number(a.amount), note: a.note || "", at: Date.now(), mode: "test" };
       rt.state.payments.push(p); rt.addSpent(p.amount); rt.save();
       return { say: `Paid ${inr(p.amount)} to ${a.to}.`, ...p };

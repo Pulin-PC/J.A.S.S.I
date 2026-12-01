@@ -52,6 +52,14 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   rt.google = google.api;
 }
 
+// J.A.S.S.I Pay on Razorpay test mode (server/razorpay.js). Off until RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET (test keys)
+// are in .env: payments then stay demo-only, exactly as before. A live key is refused.
+{
+  const { makeRazorpay } = await import("./razorpay.js");
+  rt.razorpay = makeRazorpay({ keyId: process.env.RAZORPAY_KEY_ID || "", keySecret: process.env.RAZORPAY_KEY_SECRET || "" });
+  if (rt.razorpay.live) console.log("  Razorpay              →  live key refused: J.A.S.S.I Pay only uses test keys (rzp_test_…)");
+}
+
 // Your J.A.S.S.I account and the relay: signing in here is what lets your phone reach this computer from anywhere
 // (server/account.js, server/relay.js). J.A.S.S.I on this computer works the same without it.
 const { makeAccount } = await import("./account.js");

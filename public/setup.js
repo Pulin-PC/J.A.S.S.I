@@ -162,6 +162,8 @@ export function appTiles(el) {
     const note = locked ? esc(a.how.replace("Blocked: ", "")) + ". Payments go through J.A.S.S.I Pay."
       : readOnly ? "Reading only. Reconnect so I can write drafts, and send when you say yes."
       : g ? (gOn ? `✓ Your real ${a.name}${google.email ? " · " + esc(google.email) : ""}` : `Your real ${a.name}, with your Google account`)
+      : a.id === "razorpay" && S.razorpay === "test" ? "✓ Your Razorpay account · test mode, no real money"
+      : a.id === "razorpay" && S.razorpay ? "Live Razorpay key refused: use a test key (rzp_test_…)"
       : esc(a.how) + (["swiggy", "zomato", "books", "razorpay"].includes(a.id) ? " · demo data" : "");
     return `<div class="tile ${locked ? "locked" : ""} ${isOn || gOn ? "is-on" : ""}"><span class="t-ic">${ICON[a.id] || esc(a.name[0])}</span><span class="t-txt"><b>${esc(a.name)}</b><small>${note}</small></span>${ctl}</div>`;
   }).join("")}</div>

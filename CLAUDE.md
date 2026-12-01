@@ -41,6 +41,12 @@ Add a line here every time Pulin confirms something works.
   also updates linked People/App notes, and the Memory button shows them as a live map with search, filters and
   "Open in Obsidian". Code paths: `server/vault.js`, `server/memory.js`, `public/memory.js`, `public/memory.css`,
   the `rt.memoryRoute` line in `server/api.js`, and the vault lines in `server/index.js`.
+- **J.A.S.S.I Pay on Razorpay test mode** (approved 1 Dec 2026): with test keys in the data folder's `.env`
+  (`RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`, `rzp_test_…` only; live keys are refused), a payment under the
+  "pay on its own" limit becomes a Razorpay test order, and one at or over it asks for the fingerprint, opens a Razorpay
+  test payment link and writes "Paid" in the diary once Razorpay says it's paid. Code paths: `server/razorpay.js`,
+  `payRazorpay` and the `pay` tool's `run` in `server/tools.js`, the Razorpay lines in `server/index.js`, the
+  `razorpay:` line in `snapshot()` in `server/api.js`, and the J.A.S.S.I Pay tile note in `public/setup.js`.
 
 ## 3. Other standing rules
 

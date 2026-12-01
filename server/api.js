@@ -28,6 +28,7 @@ export async function snapshot() {
     user: { ...demo.user, name: rt.me?.name || "" }, apps: demo.apps,   // the brief greets whoever is signed in, not the demo name
     contacts: demo.contacts.map(c => ({ name: c.name, aliases: c.aliases })),
     blocked: demo.blocked_apps, limits: LIMITS, spentToday: rt.spentToday(),
+    razorpay: rt.razorpay?.ready ? "test" : rt.razorpay?.live ? "live key refused" : "",
     events: (tidy(), state.events.filter(e => e.when > Date.now() - 3600e3).sort((a, b) => a.when - b.when)),
     timers: timersHere(), cancelled: state.cancelled || [], sent: sentView(), watching: watching(), report: state.report && Date.now() - state.report.at < 3600e3 ? state.report : null,
     protocols: Object.entries(state.protocols || {}).map(([name, p]) => ({ name, at: p.at || "", steps: p.steps.length })),
