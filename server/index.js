@@ -28,6 +28,7 @@ rt.runScript = (await import("./sandbox.js")).runScript;   // Code Mode (server/
 const { api } = await import("./api.js");
 const { tokenOk, bearer } = await import("./brain.js");
 const { DATA } = await import("./store.js");
+(await import("./vault.js")).attach();   // diary entries also become linked People/App notes (Obsidian vault)
 
 const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";
