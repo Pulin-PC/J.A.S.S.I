@@ -22,12 +22,12 @@ command -v gh >/dev/null || die "Install the GitHub CLI (brew install gh) and si
 SIGNER="$HOME/.cargo/bin/cargo-tauri"; [[ -x "$SIGNER" ]] || die "cargo-tauri is missing (cargo install tauri-cli)."
 
 HERE="${0:A:h}"; cd "$HERE"
-WORK="$(mktemp -d)"; trap 'git -C "$HERE" worktree remove --force "$WORK/src" 2>/dev/null; rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 
 # ---- exactly what is on GitHub
 git fetch -q origin "$BRANCH"
-git worktree add -q --detach "$WORK/src" "origin/$BRANCH"
-SRC="$WORK/src"; COMMIT="$(git -C "$SRC" rev-parse --short HEAD)"
+SRC="$WORK/src"; mkdir -p "$SRC"; COMMIT="$(git rev-parse --short "origin/$BRANCH")"
+git archive "origin/$BRANCH" | tar -x -C "$SRC"   # a plain copy of the commit: much faster than a worktree here
 # The packages: this checkout's, if package-lock.json is the same (else install them fresh).
 if cmp -s "$SRC/package-lock.json" package-lock.json && [[ -d node_modules ]]; then ln -s "$HERE/node_modules" "$SRC/node_modules"
 else ( cd "$SRC" && npm ci --silent ) || die "npm ci failed."; fi
@@ -48,7 +48,7 @@ node -e 'const [seq,version,shell_min,file,sha256,size,sig,notes]=process.argv.s
   "$SEQ" "$VERSION" "$SHELL_MIN" "$FILE" "$SHA" "$SIZE" "$(cat "$WORK/$FILE.sig")" "$NOTES" > "$WORK/web.json"
 ok "Pack $VERSION ($SEQ), $(( SIZE / 1024 )) KB, signed, for apps $SHELL_MIN and newer"
 
-if [[ "$DRY" == "--dry-run" ]]; then cp "$WORK/$FILE" "$WORK/web.json" "$HERE/../" 2>/dev/null || true; print "\nDry run: nothing published."; exit 0; fi
+if [[ "$DRY" == "--dry-run" ]]; then KEEP="$(mktemp -d)"; cp "$WORK/$FILE" "$WORK/web.json" "$KEEP/"; print "\nDry run: nothing published. Pack and web.json: $KEEP"; exit 0; fi
 
 # ---- publish: the pack first, then web.json (what the apps read), on the rolling release "web"
 gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 ||

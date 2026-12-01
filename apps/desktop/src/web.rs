@@ -313,4 +313,27 @@ mod tests {
         assert_eq!((code, seq), (bundled.clone(), 0));
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    /// A pack made by `release-web.sh --dry-run`: JASSI_WEB_JSON=… JASSI_WEB_PACK=… cargo test real_pack -- --ignored
+    #[test]
+    #[ignore]
+    fn a_real_pack_installs() {
+        let feed: Feed = serde_json::from_str(&std::fs::read_to_string(std::env::var("JASSI_WEB_JSON").unwrap()).unwrap()).unwrap();
+        let bytes = std::fs::read(std::env::var("JASSI_WEB_PACK").unwrap()).unwrap();
+        let data = std::env::temp_dir().join(format!("jassi-web-real-{}", std::process::id()));
+        let bundled = data.join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("web.json"), "{\"seq\":1}").unwrap();
+        let shell = feed.shell_min.clone();
+        install(&data, &feed, &bytes, &bundled, &shell, PUBKEY).unwrap();
+        let (code, seq) = code_dir(&data, &bundled, &shell);
+        assert_eq!(seq, feed.seq);
+        assert!(code.join("server/index.js").is_file() && code.join("public/app.js").is_file());
+        let mut changed = bytes.clone();
+        let n = changed.len() / 2;
+        changed[n] ^= 1;
+        let tampered = Feed { sha256: sha256_hex(&changed), ..feed.clone() };
+        assert_eq!(install(&data, &tampered, &changed, &bundled, &shell, PUBKEY).unwrap_err(), "signature");
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }
