@@ -29,6 +29,7 @@ const { api } = await import("./api.js");
 const { tokenOk, bearer } = await import("./brain.js");
 const { DATA } = await import("./store.js");
 (await import("./vault.js")).attach();   // diary entries also become linked People/App notes (Obsidian vault)
+rt.memoryRoute = (await import("./memory.js")).memoryRoute;   // the Memory screen's data: /api/memory/…
 
 const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";

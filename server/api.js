@@ -82,6 +82,7 @@ async function route(method, path, bodyText, headers = {}, query = null) {
   }
   const m = path.match(/^\/api\/ics\/([\w-]+)$/);
   if (m) return ics(m[1]);
+  if (rt.memoryRoute && path.startsWith("/api/memory/")) { const r = rt.memoryRoute(method, path, bodyText, platformOf(headers?.["user-agent"]), query); if (r) return r; }   // the Memory screen (server/memory.js; Node host only)
   if (method === "GET" && path === "/api/diary.md") return { status: 200, type: "text/markdown; charset=utf-8", body: rt.readDiary(1).map(d => d.text).join("\n") || "# Diary is empty\n" };
   // Your event log (server/eventlog.js): the app sends what it heard and said; download it as one JSON line per event.
   if (method === "GET" && path === "/api/log.jsonl") return { status: 200, type: "application/x-ndjson; charset=utf-8",
