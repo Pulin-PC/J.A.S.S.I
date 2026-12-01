@@ -234,12 +234,10 @@ class Utterance {
       if (native && st.kind === "open_app" && ENGINE_LIST.includes(st.args.app) && !ended && !steps.slice(i + 1).some(s => s.kind !== "unknown")) return;
       const closed = ended || i < steps.length - 1;
       if (["unknown", "ask", "stop"].includes(st.kind) || st.dep || st.hold) return;   // handled at the end
-      if (!closed) {
-        if (st.free || !st.early) return;
-        const key = i + "#" + st.sig;
-        if (!this.firstSeen.has(key)) this.firstSeen.set(key, now);
-        if (now - this.firstSeen.get(key) < STABLE_MS) { clearTimeout(this.recheck); this.recheck = setTimeout(() => this.onText(this.text, false), STABLE_MS + 20); return; }
-      }
+      // The last clause is still being spoken: "play" may yet become "play Sahiba", "focus" "focus on the ball". It
+      // used to fire after 140 ms without a new word and drop the rest of the sentence. Now it waits for the end of
+      // the sentence, a moment later. A clause already closed by "and" / "then" still fires at once.
+      if (!closed) return;
       if (st.kind === "unknown") return;
       this.fire(st, i, !ended);
     });

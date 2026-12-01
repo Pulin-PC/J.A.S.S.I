@@ -159,6 +159,7 @@ export function makeJobs({ dir, origin = "", runner = claudeRunner, verify = cla
   function note(job, kind, text, tell = null) {
     job.log.push({ n: ++seq, at: Date.now(), kind, text: cut(text, 300), ...(tell ? { tell } : {}) });
     if (job.log.length > 300) job.log.splice(0, job.log.length - 300);
+    try { rt.vaultJob?.(job, kind, text); } catch {}   // the same line in the Obsidian vault (server/vaultlog.js)
     save(job);
   }
   try {

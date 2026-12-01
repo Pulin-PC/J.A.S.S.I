@@ -31,6 +31,7 @@ const { DATA } = await import("./store.js");
 (await import("./vault.js")).attach();   // diary entries also become linked People/App notes (Obsidian vault)
 rt.memoryRoute = (await import("./memory.js")).memoryRoute;   // the Memory screen's data: /api/memory/…
 const jobs = (await import("./jobs.js")).attach({ dir: path.join(DATA, "jobs") });   // background jobs and the Jobs screen: /api/jobs… (server/jobs.js)
+(await import("./vaultlog.js")).attach();   // what was said and what jobs do also go to the vault, as it happens (server/vaultlog.js)
 
 const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";

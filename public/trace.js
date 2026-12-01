@@ -10,7 +10,7 @@ export const turnId = () => turn;
 
 export function trace(kind, data = {}) {
   q.push({ ts: Date.now(), kind, turn, ...data });
-  if (q.length >= 20) flush();
+  if (q.length >= 20 || kind === "heard" || kind === "said") flush();   // what was said goes to the log (and Memory) at once
   else if (!timer) timer = setTimeout(flush, 3000);
 }
 
