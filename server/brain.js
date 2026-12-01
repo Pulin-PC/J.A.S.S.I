@@ -43,8 +43,10 @@ export async function ask(text) {
   rt.brainCtx = ctx;
   try { const r = await askNow(id, text); return ctx.report ? { ...r, report: ctx.report } : r; } finally { if (rt.brainCtx === ctx) rt.brainCtx = null; done(); }
 }
+const ON = { macos: "Mac computer", windows: "Windows computer", android: "Android phone", ios: "iPhone" };
 async function askNow(id, text) {
   rt.bus.emit("thinking", { id });
+  text = `[asked on: ${ON[rt.brainCtx?.platform] || "computer (browser)"}]\n${text}`;   // which tools can work right now
   if (rt.brainAsk) {
     const r = await rt.brainAsk({ id, text, now: Date.now() });
     return { say: r.say || "Done.", brain: "claude-code" };

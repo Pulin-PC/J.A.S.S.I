@@ -336,7 +336,8 @@ test("the brain works one person's questions one at a time, each on the device i
   rt.brainAsk = async q => { during.push([q.text, rt.brainCtx.from]); await sleep(40); during.push([q.text, rt.brainCtx.from]); return { say: "ok" }; };
   try {
     await Promise.all([withDevice(phone, () => ask("call Aditi")), withDevice(mac, () => ask("open Keynote"))]);
-    assert.deepEqual(during, [["call Aditi", phone], ["call Aditi", phone], ["open Keynote", mac], ["open Keynote", mac]]);
+    // each question also tells the brain which device it was asked on, so it picks tools that work there
+    assert.deepEqual(during, [["[asked on: Android phone]\ncall Aditi", phone], ["[asked on: Android phone]\ncall Aditi", phone], ["[asked on: Mac computer]\nopen Keynote", mac], ["[asked on: Mac computer]\nopen Keynote", mac]]);
     assert.equal(rt.brainCtx, null);   // between questions the brain's tools reach no device
   } finally { rt.brainOnline = null; rt.brainAsk = null; rt.brainTurn = null; }
 });
