@@ -33,7 +33,7 @@ const IDLE_MS = 10 * 60e3, MAX_TEXT = 6000, MAX_ITEMS = 90;
 const LOCKED = /(^|\.)(paytm|phonepe|bhimupi|razorpay|paypal|stripe|payu|cashfree|billdesk|ccavenue|juspay|onlinesbi|sbi|hdfcbank|icicibank|axisbank|kotak|yesbank|idfcfirstbank|pnbindia|bankofbaroda|digilocker|uidai|incometax|epfindia|zerodha|groww|upstox|coinbase|binance|wazirx)\.[a-z.]+$|(^|\.)(pay|payments?|netbanking|wallet|accounts)\.(google|amazon|apple)\.[a-z.]+$|netbanking|(^|\.)1password\.|(^|\.)lastpass\.|(^|\.)bitwarden\./i;
 // Where an account itself is run: its sign-in, password, security and export pages (Google, Apple, Microsoft, Meta).
 // J.A.S.S.I's browser may be signed in to an account to use its mail or drive; it never opens these.
-const ACCOUNT = /^(accounts|myaccount|passwords|takeout|admin|gds|myactivity|families|one)\.google\.[a-z.]+$|^(appleid|account|iforgot)\.apple\.com$|^(account|login|myaccount)\.(microsoft|live|microsoftonline)\.com$|^accountscenter\.(facebook|instagram|meta)\.com$/i;
+const ACCOUNT = /^(accounts|myaccount|passwords|takeout|admin|gds|myactivity|families|one)\.google\.[a-z.]+$|^(console\.cloud|cloud|ads|adwords|admob|console\.firebase|pay|wallet)\.google\.[a-z.]+$|^(appleid|account|iforgot)\.apple\.com$|^(account|login|myaccount)\.(microsoft|live|microsoftonline)\.com$|^accountscenter\.(facebook|instagram|meta)\.com$/i;
 export const lockedSite = host => { const h = String(host || "").toLowerCase(); return LOCKED.test(h) || ACCOUNT.test(h); };
 
 function findChrome() {

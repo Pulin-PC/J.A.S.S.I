@@ -25,7 +25,7 @@ const B = makeBrowser({ dir: fs.mkdtempSync(path.join(os.tmpdir(), "jassi-browse
 const hasChrome = await B.open(base + "/").then(() => true, e => { console.log("  (no browser here: " + e.message + ")"); return false; });
 
 test("money, ID and password sites are locked; ordinary shops are not", () => {
-  for (const h of ["paytm.com", "www.phonepe.com", "netbanking.hdfcbank.com", "retail.onlinesbi.sbi", "pay.google.com", "digilocker.gov.in", "my.1password.com", "accounts.google.com", "myaccount.google.com", "passwords.google.com", "takeout.google.com", "appleid.apple.com", "login.microsoftonline.com"]) assert.equal(lockedSite(h), true, h);
+  for (const h of ["paytm.com", "www.phonepe.com", "netbanking.hdfcbank.com", "retail.onlinesbi.sbi", "pay.google.com", "digilocker.gov.in", "my.1password.com", "accounts.google.com", "myaccount.google.com", "passwords.google.com", "takeout.google.com", "appleid.apple.com", "login.microsoftonline.com", "console.cloud.google.com", "ads.google.com", "pay.google.com"]) assert.equal(lockedSite(h), true, h);
   for (const h of ["www.nykaa.com", "www.amazon.in", "www.flipkart.com", "www.google.com", "youtube.com", "mail.google.com", "drive.google.com", "docs.google.com"]) assert.equal(lockedSite(h), false, h);
 });
 
