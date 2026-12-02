@@ -38,7 +38,7 @@ result = {"file": bpy.path.basename(bpy.data.filepath) or "untitled", "scene": s
   "objects": [{"name": o.name, "type": o.type, "location": [round(v, 3) for v in o.location], "dimensions": [round(v, 3) for v in o.dimensions]} for o in s.objects][:150]}`;
 
 const scriptTools = name => [
-  { name: "run", kind: "self", description: `Run JavaScript for Automation in ${name}. Your code is the body of a function with \`app\` = ${name}; \`return\` a value and it comes back as JSON (for example \`return app.documents().map(d => d.name())\`). Use ${name}'s scripting dictionary (connections with this app shows it). Only \`app\` is in reach: no shell, files, other apps or web pages. Deleting, closing, saving or exporting asks the user first; sending to other people too.`,
+  { name: "run", kind: "self", description: `Run JavaScript for Automation in ${name}. Your code is the body of a function with \`app\` = ${name}; \`return\` a value and it comes back as JSON (for example \`return app.documents().map(d => d.name())\`). Use ${name}'s scripting dictionary (connections with this app shows it). Some apps (Excel) answer \`null\`, not an empty list, when nothing is open: count with \`app.workbooks.length\` or \`(app.workbooks() || []).length\`. Only \`app\` is in reach: no shell, files, other apps or web pages. Deleting, closing, saving or exporting asks the user first; sending to other people too.`,
     inputSchema: { type: "object", properties: { code: { type: "string", description: "JavaScript function body using `app`" } }, required: ["code"] } },
   { name: "dictionary", kind: "read", description: `${name}'s scripting dictionary: its commands and object classes with their properties.`, inputSchema: { type: "object", properties: {} } },
 ];
