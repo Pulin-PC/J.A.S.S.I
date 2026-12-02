@@ -70,8 +70,10 @@ const SNAPSHOT = `(() => {
   return { url: location.href, title: txt(document.title), text: String(document.body?.innerText || "").replace(/[ \\t]+/g, " ").replace(/\\n\\s*\\n+/g, "\\n").trim().slice(0, ${MAX_TEXT}), items };
 })()`;
 
-export function makeBrowser({ dir = path.join(DATA, "browser"), headless = process.env.JASSI_BROWSER === "headless", allowLocal = false, chrome = findChrome() } = {}) {
+export function makeBrowser({ dir = path.join(DATA, "browser"), headless = process.env.JASSI_BROWSER === "headless", allowLocal = false, chrome = findChrome(), isLocked = lockedSite, signInPages = null, signInVisible = true } = {}) {
   let proc = null, port = 0, ws = null, target = "", seq = 0, idle = null, last = null, starting = null;
+  let hidden = headless, runHidden = headless;   // what the next launch should be / what the running one is
+  let signing = 0;                                // until when the user is signing in in this window: hands off
   const waiting = new Map(), events = [];
 
   function send(method, params = {}) {
@@ -111,13 +113,13 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
       let old = 0; try { old = Number(fs.readFileSync(portFile, "utf8").split("\n")[0]) || 0; } catch {}
       const info = old ? await fetch(`http://127.0.0.1:${old}/json/version`, { signal: AbortSignal.timeout(800) }).then(r => r.json(), () => null) : null;
       if (info?.webSocketDebuggerUrl) {
-        port = old;
+        port = old; runHidden = false;
         proc = { kill() { try { const w = new WebSocket(info.webSocketDebuggerUrl); w.onopen = () => { w.send(JSON.stringify({ id: 1, method: "Browser.close" })); }; } catch {} } };
       } else {
         try { fs.unlinkSync(portFile); } catch {}
         proc = spawn(chrome, ["--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--disable-features=Translate,ChromeWhatsNewUI",
-        "--password-store=basic", "--window-size=1180,860", ...(headless ? ["--headless=new", "--hide-scrollbars"] : []), "about:blank"], { stdio: "ignore", detached: false });
-        const mine = proc;
+        "--password-store=basic", "--window-size=1180,860", ...(hidden ? ["--headless=new", "--hide-scrollbars"] : []), "about:blank"], { stdio: "ignore", detached: false });
+        const mine = proc; runHidden = hidden;
         proc.on("exit", () => { if (proc === mine) { proc = null; try { ws?.close(); } catch {} ws = null; } });
         for (let i = 0; i < 80 && !port; i++) { await sleep(125); try { port = Number(fs.readFileSync(portFile, "utf8").split("\n")[0]) || 0; } catch {} }
       }
@@ -132,7 +134,7 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
     return starting;
   }
   function stop() {
-    clearTimeout(idle);
+    clearTimeout(idle); signing = 0;
     try { ws?.close(); } catch {}
     try { proc?.kill(); } catch {}
     proc = null; ws = null; port = 0; last = null;
@@ -164,17 +166,28 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
     const s = r?.result?.value;
     need(s, "I couldn't read that page.");
     const host = (() => { try { return new URL(s.url).hostname; } catch { return ""; } })();
-    if (lockedSite(host)) { await send("Page.navigate", { url: "about:blank" }).catch(() => {}); last = null; throw friendly("That's a money, ID or password site. I never work inside those."); }
+    if (isLocked(host)) { await send("Page.navigate", { url: "about:blank" }).catch(() => {}); last = null; throw friendly("That's a money, ID or password site. I never work inside those."); }
     last = { ...s, host, at: Date.now() };
     return last;
   }
   const show = s => `Page: ${s.title}\nAddress: ${s.url}\n\nWhat it says:\n${s.text}\n\nWhat can be used (number, kind, name):\n` +
     s.items.map(i => `[${i.n}] ${i.role} "${i.label}"${i.secure ? " (password box, hidden)" : i.value ? ` = "${i.value}"` : ""}${i.href && i.role === "link" ? ` -> ${i.href}` : ""}`).join("\n");
 
+  // While the user is signing in, J.A.S.S.I doesn't touch the window. Done when the page has left the sign-in site
+  // (only the address is looked at, never the page), or after half an hour.
+  async function handsOff() {
+    if (!signing || !proc) return;
+    if (Date.now() > signing) { signing = 0; return; }
+    const r = await send("Runtime.evaluate", { expression: "location.hostname", returnByValue: true }).catch(() => null);
+    const h = r?.result?.value || "";
+    if (h && !isLocked(h)) { signing = 0; return; }
+    throw friendly("You're signing in in my browser window. I'll wait: tell me when you're done.");
+  }
   async function open(url) {
+    await handsOff();
     const u = safeUrl(/^[a-z]+:\/\//i.test(url) ? url : "https://" + url, allowLocal);
     need(u && (u.protocol === "https:" || allowLocal), "I can only open public https websites.");
-    need(!lockedSite(u.hostname), "That's a money, ID or password site. I never work inside those.");
+    need(!isLocked(u.hostname), "That's a money, ID or password site. I never work inside those.");
     await start(); touch();
     await send("Page.navigate", { url: u.href });
     await settle();
@@ -182,11 +195,13 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
   }
   async function read() {
     need(ws, "No page is open yet. Open one with browse_open first.");
+    await handsOff();
     touch(); await follow();
     return snapshot();
   }
   const item = n => last?.items.find(i => i.n === Number(n));
   async function act({ action, n, text, key }) {
+    await handsOff();
     need(ws && last, "I have to open and read a page first.");
     touch();
     const at = async () => {
@@ -225,7 +240,7 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
   function facts(a) {
     if (!last) return { screen: {} };
     const it = a.action === "key" ? null : item(a.n);
-    return { screen: { app: "jassi-browser", appName: last.host || "this website", locked: lockedSite(last.host), allowed: true, session: true, trusted: true,
+    return { screen: { app: "jassi-browser", appName: last.host || "this website", locked: isLocked(last.host), allowed: true, session: true, trusted: true,
       action: a.action === "click" ? "tap" : a.action, key: String(a.key || "").toLowerCase(), label: a.action === "key" ? focusedLabel() : it ? it.label : "" } };
   }
   // Enter in a search box only searches; anywhere else it may send a form, so it asks.
@@ -257,7 +272,39 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
       guard: a => facts(a),
       async run(a) { const typed = a.action === "type" ? item(a.n)?.label || "" : last?.typedLabel || ""; const s = await act(a); if (a.action === "type" || a.action === "key") last.typedLabel = typed; return { say: a.action === "click" ? "Clicked." : a.action === "type" ? "Typed." : "Done.", page: show(s), address: s.url }; } },
   ];
-  return { tools, open, read, act, stop, show, get last() { return last; }, get running() { return !!proc; } };
+  // ---------------------------------------------------------------- signing in (the user, not J.A.S.S.I)
+  // Opens the site's real sign-in page in J.A.S.S.I's own window and steps back: the page is never read, nothing is
+  // typed or clicked by J.A.S.S.I, and the window stays open while the user signs in. The session then lives in this
+  // profile, bound to this browser the way the site wants it. Account and password pages stay locked for browsing.
+  const SIGN_IN = signInPages || {
+    google: { name: "Google", url: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmail.google.com%2Fmail%2F", check: ["https://mail.google.com", "https://www.google.com"], cookie: /^(SID|__Secure-1PSID|__Secure-3PSID)$/ },
+  };
+  async function signIn(site) {
+    const S = SIGN_IN[String(site || "").toLowerCase()];
+    need(S, "I can open the sign-in page for Google.");
+    need(chrome, "I need Google Chrome, Microsoft Edge or Brave on this computer.");
+    if (signInVisible) { if (proc && runHidden) stop(); hidden = false; }   // a hidden browser can't be signed into: open a window you can see
+    await start();
+    clearTimeout(idle); idle = setTimeout(stop, 30 * 60e3); idle.unref?.();   // half an hour to sign in
+    last = null;                       // nothing from the sign-in page is ever kept or shown to J.A.S.S.I
+    signing = Date.now() + 30 * 60e3;
+    await send("Page.navigate", { url: S.url });
+    await send("Page.bringToFront").catch(() => {});
+    return { ok: true, say: `I opened ${S.name}'s sign-in page in my own browser window. Sign in there yourself; I don't see what you type. Close the window when you're done.` };
+  }
+  // Is this browser signed in to the site? Only whether its login cookie exists: no value is ever read out.
+  async function signedIn(site) {
+    const S = SIGN_IN[String(site || "").toLowerCase()];
+    if (!S) return false;
+    const was = !!proc;
+    if (!was) { const h = hidden; hidden = true; try { await start(); } finally { hidden = h; } }   // a quick look, no window
+    try {
+      const r = await send("Network.getCookies", { urls: S.check });
+      return (r.cookies || []).some(c => S.cookie.test(c.name));
+    } finally { if (!was) stop(); }
+  }
+
+  return { tools, open, read, act, stop, show, signIn, signedIn, get last() { return last; }, get running() { return !!proc; } };
 }
 
 export function attach({ TOOLS, byName, ...opts }) {

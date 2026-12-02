@@ -30,10 +30,10 @@ const { tokenOk, bearer } = await import("./brain.js");
 const { DATA } = await import("./store.js");
 (await import("./vault.js")).attach();   // diary entries also become linked People/App notes (Obsidian vault)
 rt.memoryRoute = (await import("./memory.js")).memoryRoute;   // the Memory screen's data: /api/memory/…
-const jobs = (await import("./jobs.js")).attach({ dir: path.join(DATA, "jobs") });
-{ const T = await import("./tools.js"); (await import("./sendfile.js")).attach({ TOOLS: T.TOOLS, byName: T.byName, chatName: T.chatName });
-  if (process.env.JASSI_BROWSER !== "off") (await import("./browser.js")).attach({ TOOLS: T.TOOLS, byName: T.byName }); }   // J.A.S.S.I's own browser: browse_open / browse_read / browse_act (server/browser.js)
-//   // files on WhatsApp from this computer (server/sendfile.js)   // background jobs and the Jobs screen: /api/jobs… (server/jobs.js)
+const jobs = (await import("./jobs.js")).attach({ dir: path.join(DATA, "jobs") });   // background jobs and the Jobs screen: /api/jobs… (server/jobs.js)
+let browser = null;
+{ const T = await import("./tools.js"); (await import("./sendfile.js")).attach({ TOOLS: T.TOOLS, byName: T.byName, chatName: T.chatName });   // files on WhatsApp from this computer (server/sendfile.js)
+  if (process.env.JASSI_BROWSER !== "off") browser = (await import("./browser.js")).attach({ TOOLS: T.TOOLS, byName: T.byName }); }   // J.A.S.S.I's own browser: browse_open / browse_read / browse_act (server/browser.js)
 (await import("./vaultlog.js")).attach();   // what was said and what jobs do also go to the vault, as it happens (server/vaultlog.js)
 
 const PORT = +(process.env.PORT || 7777);
@@ -199,6 +199,17 @@ const server = http.createServer(async (req, res) => {
     // Native apps ask for a ticket before opening the browser; on your own computer there is nobody else to tell apart.
     if (url.pathname === "/api/auth/ticket") return json(200, { ticket: "local" });
     if (url.pathname === "/api/activity" || url.pathname === "/api/brain/progress") { const r = activity.route(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams); if (r) return send(r); }
+    // Signing J.A.S.S.I's browser in to a site: only from this computer's own window (the browser is here), never
+    // over the phone link. The user signs in themselves; J.A.S.S.I opens the page and steps back (server/browser.js).
+    if (url.pathname === "/api/browser/signin" && req.method === "POST") {
+      let b = {}; try { b = JSON.parse(await readBody(req) || "{}"); } catch {}
+      if (!browser) return json(200, { ok: false, say: "J.A.S.S.I's browser is switched off on this computer." });
+      try { return json(200, await browser.signIn(b.site)); } catch (e) { return json(200, { ok: false, say: e.friendly ? e.message : "I couldn't open the browser." }); }
+    }
+    if (url.pathname === "/api/browser/status") {
+      if (!browser) return json(200, { on: false });
+      try { return json(200, { on: true, google: await browser.signedIn("google") }); } catch { return json(200, { on: true, google: null }); }
+    }
     if (url.pathname.startsWith("/api/jobs")) { const r = await jobs.route(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams); if (r) return send(r); }
     if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/auth/mcp/callback") {
       const r = await api(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams);

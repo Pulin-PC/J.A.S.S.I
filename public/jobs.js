@@ -69,6 +69,7 @@ function jobCard(j) {
     ${isOpen ? `<div class="jobs-btns foot">${["running", "queued", "waiting"].includes(j.status) ? `<button data-a="stop" data-id="${j.id}">Stop this job</button>` : ""}${j.canResume ? `<button class="yes" data-a="continue" data-id="${j.id}">Continue</button>` : ""}</div>` : ""}
   </article>`;
 }
+let gsay = { text: "", cls: "" };   // the last Google sign-in message: kept across the panel's redraws
 function settingsBox(s) {
   const opts = (list, cur, first = "") => first + list.map(o => `<option value="${esc(o.id ?? o)}"${(o.id ?? o) === cur ? " selected" : ""}>${esc(o.name ? `${o.name} · ${o.note}` : o)}</option>`).join("");
   const row = (which, title, hint, model, effort, def) => `<div class="jobs-row"><div><b>${title}</b><small>${hint}</small></div>
@@ -78,6 +79,9 @@ function settingsBox(s) {
   const run = s.brain.running;
   return row("jobs", "Big jobs", "Used by the next job you start.", s.model, s.effort, "")
     + (s.brain.canSwitch ? row("brain", "Quick replies", `Changing this restarts the quick brain (a few seconds).${run ? ` Running now: ${esc(modelName(run.model))}${run.effort ? " · " + esc(run.effort) : ""}.` : ""}`, s.brain.model, s.brain.effort, "Default (Haiku 5.5)") : "")
+    // J.A.S.S.I's own browser lives on the computer: signing it in is done there, never from the phone.
+    + (RELAY ? "" : `<div class="jobs-row"><div><b>J.A.S.S.I's browser</b><small>Sign it in to Google once so it can use your Gmail, Drive and Calendar. You sign in yourself in its window; it never sees your password.</small></div>
+      <button data-a="gsignin">Sign in to Google</button><button data-a="gcheck" title="See whether J.A.S.S.I's browser is signed in">Check</button><output data-r="v-google" class="${gsay.cls}">${esc(gsay.text)}</output></div>`)
     + `<label class="jobs-check"><input type="checkbox" data-set="allowAll"${s.allowAll ? " checked" : ""}><span><b>Don't ask me during jobs</b><small>Jobs then send and change things without asking. Payments always ask.</small></span></label>`
     + (s.tools.length ? `<div class="jobs-always"><small>Always allowed in jobs:</small>${s.tools.map(t => `<button data-a="forget" data-tool="${esc(t.name)}" title="Ask me again for this">${esc(t.title)} ✕</button>`).join("")}</div>` : "");
 }
@@ -150,6 +154,19 @@ root.addEventListener("click", async e => {
     return draw();
   }
   if (a === "forget") { await post("/api/jobs/settings", { always: data.settings.always.filter(t => t !== b.dataset.tool) }); document.activeElement?.blur(); return load(); }
+  if (a === "gsignin" || a === "gcheck") {
+    const say = (text, cls = "") => { gsay = { text, cls }; const out = $('[data-r="v-google"]'); if (out) { out.textContent = text; out.className = cls; } };
+    if (a === "gsignin") {
+      say("Opening…");
+      const r = await post("/api/browser/signin", { site: "google" }).catch(() => ({ ok: false, say: "I couldn't reach the computer." }));
+      say(r.say || "", r.ok ? "ok" : "bad");
+    } else {
+      say("Checking…");
+      const r = await fetch("/api/browser/status", { cache: "no-store", headers: hereHeaders() }).then(x => x.json()).catch(() => ({}));
+      say(!r.on ? "J.A.S.S.I's browser is off." : r.google ? "✓ Signed in to Google" : r.google === false ? "Not signed in yet" : "I couldn't tell.", r.google ? "ok" : "bad");
+    }
+    return;
+  }
   if (a === "verify") {
     const out = $(`[data-r="v-${b.dataset.which}"]`);
     out.textContent = "Asking Claude…"; out.className = "";
