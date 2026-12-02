@@ -182,23 +182,22 @@ npm test
 
 ```mermaid
 flowchart LR
-  V["You: voice or text<br/>(Mac · Windows · Android)"] --> P["Quick parser<br/>(acts mid-sentence)"]
-  V --> B["Thinking brain<br/>(your Claude Code)"]
-  PH["Android phone"] -->|"relay (Supabase)"| S
-  X["Any MCP client"] --> M["/mcp"]
-  subgraph S["J.A.S.S.I server on your computer"]
-    P --> CM["Code Mode<br/>one script, many calls"]
-    B -->|MCP| M
-    M --> G
-    CM --> G{"Safety guard<br/>auto · yes/no · fingerprint · locked"}
-    J["Background jobs"] --> G
-  end
+  V["You: voice or text<br/>Mac, Windows, Android"] --> P["Quick parser<br/>acts mid-sentence"]
+  V --> B["Thinking brain<br/>your Claude Code"]
+  PH["Android phone"] -->|relay via Supabase| P
+  X["Any MCP client"] --> M["MCP endpoint"]
+  P --> CM["Code Mode<br/>one script, many calls"]
+  B -->|MCP| M
+  J["Background jobs"] --> G
+  M --> G
+  CM --> G{"Safety guard<br/>auto, yes/no, fingerprint, locked"}
   G -->|needs OK| A["Approval card<br/>on the device that asked"]
   A --> T
-  G -->|auto| T["Tools<br/>WhatsApp · Gmail · Calendar · browser<br/>screen control · MCP apps · J.A.S.S.I Pay"]
+  G -->|auto| T["Tools<br/>WhatsApp, Gmail, Calendar, browser<br/>screen control, MCP apps, J.A.S.S.I Pay"]
   T --> D["Memory<br/>Obsidian vault on your computer"]
   T --> R["Reply: voice + screen"]
 ```
+Everything in the middle (parser, Code Mode, guard, jobs, tools, memory) runs in the J.A.S.S.I server on your own computer.
 
 | Folder | What's inside |
 |---|---|
