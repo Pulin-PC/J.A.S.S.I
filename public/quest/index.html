@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#01020d">
+  <title>J.A.S.S.I · Room</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="quest.css">
+</head>
+<body>
+  <canvas id="gl" aria-hidden="true"></canvas>
+  <main class="ui">
+    <header class="brand">
+      <div class="mark">J.A.S.S.I</div>
+      <div class="sub">Room</div>
+    </header>
+    <section class="panel">
+      <p class="status" id="status" role="status">Waking up…</p>
+      <form id="pair" hidden autocomplete="off">
+        <label for="code">Type the 6-digit code shown on your computer</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="••••••" required>
+        <button type="submit">Pair this headset</button>
+        <p class="err" id="err" role="alert"></p>
+      </form>
+      <button id="enter" class="go" type="button" hidden>Step into the room</button>
+      <ul class="hints" id="hints" hidden>
+        <li><b>Both hands:</b> pinch, then pull apart to open the memory ball into a map. Push together to close it.</li>
+        <li><b>Pinch a dot</b> to open it. J.A.S.S.I reads it out, and its text opens beside you.</li>
+        <li><b>Pinch, drag, let go over the bin</b> to set a dot aside. Pinch the bin to bring them all back.</li>
+        <li><b>To leave:</b> look at your left palm and pinch.</li>
+      </ul>
+    </section>
+  </main>
+  <script type="module" src="room.js"></script>
+</body>
+</html>

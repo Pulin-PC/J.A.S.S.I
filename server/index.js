@@ -26,6 +26,7 @@ const PORT = +(process.env.PORT || 7777);
 const HOST = process.env.HOST || "127.0.0.1";
 const PUBLIC = path.join(ROOT, "public");
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".json": "application/json" };
+if (process.env.JASSI_QUEST === "on") { const q = await import("./questdoor.js"); q.startQuestDoor({ dataDir: DATA, publicDir: PUBLIC, memoryRoute: rt.memoryRoute, port: +(process.env.JASSI_QUEST_PORT || PORT + 1), name: process.env.JASSI_QUEST_NAME || "", speak: q.questVoice(process.env.ELEVENLABS_API_KEY, t => voiceRoute("/api/speak", JSON.stringify({ text: t }))) }); }   // the Quest room's own secure Wi-Fi door (server/questdoor.js): off unless JASSI_QUEST=on
 
 // the private link to the Claude Code brain
 rt.brainToken = process.env.BRAIN_TOKEN || crypto.randomBytes(24).toString("hex");
