@@ -31,7 +31,9 @@ const { DATA } = await import("./store.js");
 (await import("./vault.js")).attach();   // diary entries also become linked People/App notes (Obsidian vault)
 rt.memoryRoute = (await import("./memory.js")).memoryRoute;   // the Memory screen's data: /api/memory/…
 const jobs = (await import("./jobs.js")).attach({ dir: path.join(DATA, "jobs") });
-{ const T = await import("./tools.js"); (await import("./sendfile.js")).attach({ TOOLS: T.TOOLS, byName: T.byName, chatName: T.chatName }); }   // files on WhatsApp from this computer (server/sendfile.js)   // background jobs and the Jobs screen: /api/jobs… (server/jobs.js)
+{ const T = await import("./tools.js"); (await import("./sendfile.js")).attach({ TOOLS: T.TOOLS, byName: T.byName, chatName: T.chatName });
+  if (process.env.JASSI_BROWSER !== "off") (await import("./browser.js")).attach({ TOOLS: T.TOOLS, byName: T.byName }); }   // J.A.S.S.I's own browser: browse_open / browse_read / browse_act (server/browser.js)
+//   // files on WhatsApp from this computer (server/sendfile.js)   // background jobs and the Jobs screen: /api/jobs… (server/jobs.js)
 (await import("./vaultlog.js")).attach();   // what was said and what jobs do also go to the vault, as it happens (server/vaultlog.js)
 
 const PORT = +(process.env.PORT || 7777);
