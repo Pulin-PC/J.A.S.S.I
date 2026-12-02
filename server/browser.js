@@ -31,7 +31,10 @@ const IDLE_MS = 10 * 60e3, MAX_TEXT = 6000, MAX_ITEMS = 90;
 
 // Money, ID and login sites stay locked, exactly like their apps.
 const LOCKED = /(^|\.)(paytm|phonepe|bhimupi|razorpay|paypal|stripe|payu|cashfree|billdesk|ccavenue|juspay|onlinesbi|sbi|hdfcbank|icicibank|axisbank|kotak|yesbank|idfcfirstbank|pnbindia|bankofbaroda|digilocker|uidai|incometax|epfindia|zerodha|groww|upstox|coinbase|binance|wazirx)\.[a-z.]+$|(^|\.)(pay|payments?|netbanking|wallet|accounts)\.(google|amazon|apple)\.[a-z.]+$|netbanking|(^|\.)1password\.|(^|\.)lastpass\.|(^|\.)bitwarden\./i;
-export const lockedSite = host => LOCKED.test(String(host || "").toLowerCase());
+// Where an account itself is run: its sign-in, password, security and export pages (Google, Apple, Microsoft, Meta).
+// J.A.S.S.I's browser may be signed in to an account to use its mail or drive; it never opens these.
+const ACCOUNT = /^(accounts|myaccount|passwords|takeout|admin|gds|myactivity|families|one)\.google\.[a-z.]+$|^(appleid|account|iforgot)\.apple\.com$|^(account|login|myaccount)\.(microsoft|live|microsoftonline)\.com$|^accountscenter\.(facebook|instagram|meta)\.com$/i;
+export const lockedSite = host => { const h = String(host || "").toLowerCase(); return LOCKED.test(h) || ACCOUNT.test(h); };
 
 function findChrome() {
   if (process.env.JASSI_CHROME) return process.env.JASSI_CHROME;
