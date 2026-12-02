@@ -221,7 +221,7 @@ export function makeStage(gl, { cue = () => {}, voice = null, getNote = async ()
   }
 
   function update(dt, input) {
-    dt = Math.min(dt, 0.05); time += dt;
+    dt = Math.max(0, Math.min(dt, 0.05)); time += dt;
     if (input.head) head = input.head;
     if (!placed) place(head);
     orb.form = Math.min(1, orb.form + dt / 2.4);
