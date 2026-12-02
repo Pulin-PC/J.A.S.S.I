@@ -163,7 +163,7 @@ root.addEventListener("click", async e => {
     } else {
       say("Checking…");
       const r = await fetch("/api/browser/status", { cache: "no-store", headers: hereHeaders() }).then(x => x.json()).catch(() => ({}));
-      say(!r.on ? "J.A.S.S.I's browser is off." : r.google ? "✓ Signed in to Google" : r.google === false ? "Not signed in yet" : "I couldn't tell.", r.google ? "ok" : "bad");
+      say(!r.on ? "J.A.S.S.I's browser is off." : r.google ? "✓ Signed in to Google" : r.signing ? "Finish signing in and close that window, then tap Check." : r.google === false ? "Not signed in yet" : "I couldn't tell.", r.google ? "ok" : "bad");
     }
     return;
   }

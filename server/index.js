@@ -208,7 +208,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/browser/status") {
       if (!browser) return json(200, { on: false });
-      try { return json(200, { on: true, google: await browser.signedIn("google") }); } catch { return json(200, { on: true, google: null }); }
+      if (browser.signingIn) return json(200, { on: true, signing: true, google: null });
+      try { return json(200, { on: true, google: await browser.signedIn("google") }); } catch { return json(200, { on: true, google: undefined }); }
     }
     if (url.pathname.startsWith("/api/jobs")) { const r = await jobs.route(req.method, url.pathname, req.method === "POST" ? await readBody(req) : "", req.headers, url.searchParams); if (r) return send(r); }
     if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/auth/mcp/callback") {

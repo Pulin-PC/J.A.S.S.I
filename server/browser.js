@@ -73,7 +73,7 @@ const SNAPSHOT = `(() => {
 export function makeBrowser({ dir = path.join(DATA, "browser"), headless = process.env.JASSI_BROWSER === "headless", allowLocal = false, chrome = findChrome(), isLocked = lockedSite, signInPages = null, signInVisible = true } = {}) {
   let proc = null, port = 0, ws = null, target = "", seq = 0, idle = null, last = null, starting = null;
   let hidden = headless, runHidden = headless;   // what the next launch should be / what the running one is
-  let signing = 0;                                // until when the user is signing in in this window: hands off
+  let signProc = null;                            // the plain sign-in window (no remote control) while it is open
   const waiting = new Map(), events = [];
 
   function send(method, params = {}) {
@@ -134,7 +134,7 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
     return starting;
   }
   function stop() {
-    clearTimeout(idle); signing = 0;
+    clearTimeout(idle);
     try { ws?.close(); } catch {}
     try { proc?.kill(); } catch {}
     proc = null; ws = null; port = 0; last = null;
@@ -173,15 +173,9 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
   const show = s => `Page: ${s.title}\nAddress: ${s.url}\n\nWhat it says:\n${s.text}\n\nWhat can be used (number, kind, name):\n` +
     s.items.map(i => `[${i.n}] ${i.role} "${i.label}"${i.secure ? " (password box, hidden)" : i.value ? ` = "${i.value}"` : ""}${i.href && i.role === "link" ? ` -> ${i.href}` : ""}`).join("\n");
 
-  // While the user is signing in, J.A.S.S.I doesn't touch the window. Done when the page has left the sign-in site
-  // (only the address is looked at, never the page), or after half an hour.
+  // While the user's sign-in window is open, J.A.S.S.I's browser tools wait (the profile is in use by that window).
   async function handsOff() {
-    if (!signing || !proc) return;
-    if (Date.now() > signing) { signing = 0; return; }
-    const r = await send("Runtime.evaluate", { expression: "location.hostname", returnByValue: true }).catch(() => null);
-    const h = r?.result?.value || "";
-    if (h && !isLocked(h)) { signing = 0; return; }
-    throw friendly("You're signing in in my browser window. I'll wait: tell me when you're done.");
+    if (signProc) throw friendly("You're signing in in my browser window. I'll wait: close that window when you're done.");
   }
   async function open(url) {
     await handsOff();
@@ -273,9 +267,11 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
       async run(a) { const typed = a.action === "type" ? item(a.n)?.label || "" : last?.typedLabel || ""; const s = await act(a); if (a.action === "type" || a.action === "key") last.typedLabel = typed; return { say: a.action === "click" ? "Clicked." : a.action === "type" ? "Typed." : "Done.", page: show(s), address: s.url }; } },
   ];
   // ---------------------------------------------------------------- signing in (the user, not J.A.S.S.I)
-  // Opens the site's real sign-in page in J.A.S.S.I's own window and steps back: the page is never read, nothing is
-  // typed or clicked by J.A.S.S.I, and the window stays open while the user signs in. The session then lives in this
-  // profile, bound to this browser the way the site wants it. Account and password pages stay locked for browsing.
+  // Google refuses to sign in a browser that is under remote control ("This browser or app may not be secure").
+  // So the sign-in window is plain Chrome on J.A.S.S.I's own profile, with NO remote-control line at all: J.A.S.S.I
+  // can't see or touch it. The user signs in and closes it; the session stays in this profile, and J.A.S.S.I's
+  // browser uses it from then on. While that window is open, the browser tools wait. Account and password pages
+  // stay locked for browsing.
   const SIGN_IN = signInPages || {
     google: { name: "Google", url: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmail.google.com%2Fmail%2F", check: ["https://mail.google.com", "https://www.google.com"], cookie: /^(SID|__Secure-1PSID|__Secure-3PSID)$/ },
   };
@@ -283,19 +279,49 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
     const S = SIGN_IN[String(site || "").toLowerCase()];
     need(S, "I can open the sign-in page for Google.");
     need(chrome, "I need Google Chrome, Microsoft Edge or Brave on this computer.");
-    if (signInVisible) { if (proc && runHidden) stop(); hidden = false; }   // a hidden browser can't be signed into: open a window you can see
-    await start();
-    clearTimeout(idle); idle = setTimeout(stop, 30 * 60e3); idle.unref?.();   // half an hour to sign in
-    last = null;                       // nothing from the sign-in page is ever kept or shown to J.A.S.S.I
-    signing = Date.now() + 30 * 60e3;
-    await send("Page.navigate", { url: S.url });
-    await send("Page.bringToFront").catch(() => {});
-    return { ok: true, say: `I opened ${S.name}'s sign-in page in my own browser window. Sign in there yourself; I don't see what you type. Close the window when you're done.` };
+    if (signProc) return { ok: true, say: `The ${S.name} sign-in window is already open. Sign in there, then close it.` };
+    stop();                            // the profile can only be open once: J.A.S.S.I's own window closes first
+    await sleep(600);
+    fs.mkdirSync(dir, { recursive: true });
+    const portFile = path.join(dir, "DevToolsActivePort");
+    try { fs.unlinkSync(portFile); } catch {}
+    // A remote line is open (so the window can be closed properly and its session saved), but J.A.S.S.I never
+    // attaches to the page: Google refuses to sign in a page under remote control.
+    const p = spawn(chrome, ["--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", ...(signInVisible ? [] : ["--headless=new"]), S.url], { stdio: "ignore", detached: false });
+    const sp = signProc = { p, port: 0, watch: null, until: Date.now() + 30 * 60e3 };
+    p.on("exit", () => { clearInterval(sp.watch); if (signProc === sp) signProc = null; });
+    for (let i = 0; i < 80 && !sp.port && signProc === sp; i++) { await sleep(125); try { sp.port = Number(fs.readFileSync(portFile, "utf8").split("\n")[0]) || 0; } catch {} }
+    // Done when the user closes the window (on a Mac Chrome keeps running with no window), or after half an hour.
+    // Only the list of open pages is looked at, from outside; never the page itself.
+    sp.watch = setInterval(async () => {
+      if (signProc !== sp) return clearInterval(sp.watch);
+      const pages = await fetch(`http://127.0.0.1:${sp.port}/json/list`, { signal: AbortSignal.timeout(1500) }).then(r => r.json(), () => null);
+      if ((pages && !pages.some(t => t.type === "page" && /^https?:/.test(t.url))) || Date.now() > sp.until) endSignIn();
+    }, 1500);
+    sp.watch.unref?.();
+    last = null;
+    return { ok: true, say: `I opened ${S.name}'s sign-in page in my own browser window. Sign in there yourself (I don't look at that window), then close it.` };
+  }
+  // The sign-in is over: close that Chrome properly (Chrome's own close, so the session is saved to the profile).
+  async function endSignIn() {
+    const sp = signProc;
+    if (!sp) return;
+    clearInterval(sp.watch);
+    const gone = new Promise(res => { if (sp.p.exitCode !== null) return res(); sp.p.once("exit", () => res()); });
+    try {
+      const v = await fetch(`http://127.0.0.1:${sp.port}/json/version`, { signal: AbortSignal.timeout(1500) }).then(r => r.json());
+      const w = new WebSocket(v.webSocketDebuggerUrl);
+      w.onopen = () => w.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+    } catch { try { sp.p.kill(); } catch {} }
+    await Promise.race([gone, sleep(8000)]);
+    if (sp.p.exitCode === null) try { sp.p.kill(); } catch {}
+    if (signProc === sp) signProc = null;
   }
   // Is this browser signed in to the site? Only whether its login cookie exists: no value is ever read out.
   async function signedIn(site) {
     const S = SIGN_IN[String(site || "").toLowerCase()];
     if (!S) return false;
+    if (signProc) return null;         // still signing in: can't look until that window is closed
     const was = !!proc;
     if (!was) { const h = hidden; hidden = true; try { await start(); } finally { hidden = h; } }   // a quick look, no window
     try {
@@ -304,7 +330,7 @@ export function makeBrowser({ dir = path.join(DATA, "browser"), headless = proce
     } finally { if (!was) stop(); }
   }
 
-  return { tools, open, read, act, stop, show, signIn, signedIn, get last() { return last; }, get running() { return !!proc; } };
+  return { tools, open, read, act, stop: () => { stop(); try { signProc?.p.kill(); } catch {} }, show, signIn, endSignIn, signedIn, get signingIn() { return !!signProc; }, get last() { return last; }, get running() { return !!proc; } };
 }
 
 export function attach({ TOOLS, byName, ...opts }) {
