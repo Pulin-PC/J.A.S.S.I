@@ -3,7 +3,7 @@
 
 export const LIMITS = {
   autoPayUnder: 5000,   // payments under ₹5,000 go through on their own
-  dailyCap: 10000,      // above this total per day, every payment needs your fingerprint
+  dailyCap: 10000,      // the most it can pay in a day; payments that would go over it are blocked
   hardMax: 200000,      // never, even with a fingerprint (prototype limit)
 };
 
@@ -37,9 +37,13 @@ export function decide({ tool, kind, args = {}, amount = 0, origin = "you", bloc
   if (kind === "pay") {
     if (!(amount > 0)) return { level: "block", reason: "amount must be more than ₹0" };
     if (amount > L.hardMax) return { level: "block", reason: `over the ${inr(L.hardMax)} hard limit` };
+    // The daily limit is a hard stop: not even a fingerprint gets past it. Raising it is a setting, on purpose.
+    if (spentToday + amount > L.dailyCap) {
+      const left = Math.max(0, L.dailyCap - spentToday);
+      return { level: "block", reason: `this goes over your ${inr(L.dailyCap)} daily limit (${inr(left)} left today). Raise it in Settings, under Money rules` };
+    }
     if (origin === "content") return { level: "fingerprint", reason: "this payment came from something I read, not from you" };
     if (amount >= L.autoPayUnder) return { level: "fingerprint", reason: `${inr(L.autoPayUnder)} or more needs your fingerprint` };
-    if (spentToday + amount > L.dailyCap) return { level: "fingerprint", reason: `this goes over today's ${inr(L.dailyCap)} limit` };
     return { level: "auto", reason: `under ${inr(L.autoPayUnder)}` };
   }
 

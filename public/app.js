@@ -848,7 +848,7 @@ function renderMoney() {
   $("#cap").textContent = inr(S.settings.dailyCap);
   const auto = S.settings.autoPayUnder;
   $(".rules").innerHTML = `<div><i class="dot g"></i>${auto > 0 ? `Under ${inr(auto)} · <b>pays on its own</b>` : `<b>Every payment asks you</b>`}</div>
-    <div><i class="dot a"></i>${inr(auto)} or more · <b>your fingerprint</b></div><div><i class="dot r"></i>Bank &amp; UPI apps · <b>locked</b></div>`;
+    <div><i class="dot a"></i>${inr(auto)} or more · <b>your fingerprint</b></div><div><i class="dot r"></i>Over ${inr(S.settings.dailyCap)} a day · <b>blocked</b></div><div><i class="dot r"></i>Bank &amp; UPI apps · <b>locked</b></div>`;
 }
 function renderDiary() {
   // In the cloud the diary is private to you and downloads as one file; locally it's a folder on this computer.
